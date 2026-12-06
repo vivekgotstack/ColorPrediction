@@ -1,5 +1,5 @@
 import amqp, { type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
-import webPush from "web-push";
+import { sendNotification } from "web-push";
 import { adminDeviceBinding, adminOwner, processSchedules, pushConfig } from "./alerts";
 import { sql, transaction } from "./db";
 import { settleExpiredRound } from "./engine";
@@ -49,7 +49,7 @@ async function deliver(id: number, keys: PushKeys) {
   }
   try {
     const content = JSON.stringify({ id: job.alertId, kind: job.kind, admin: job.owner === adminOwner });
-    await webPush.sendNotification({ endpoint: job.endpoint, keys: { p256dh: job.p256dh, auth: job.auth } }, content,
+    await sendNotification({ endpoint: job.endpoint, keys: { p256dh: job.p256dh, auth: job.auth } }, content,
       { vapidDetails: keys, TTL: job.kind === "round" ? 300 : 3600, timeout: 12_000 });
     finish(job, now, "sent");
   } catch (error) {
@@ -138,11 +138,15 @@ export function startDelivery() {
   let retryBrokerAt = 0;
 
   async function tick() {
-    if (running) return;
-    running = true;
     try {
       processSchedules();
       settleExpiredRound();
+    } catch {
+      console.error("Chroma could not process notification schedules; processing will retry.");
+    }
+    if (running) return;
+    running = true;
+    try {
       const keys = pushConfig();
       if (!keys) return;
       const url = process.env.RABBITMQ_URL;
@@ -158,7 +162,7 @@ export function startDelivery() {
         await Promise.allSettled(ids.map((id) => deliver(id, keys)));
       }
     } catch {
-      console.error("Chroma could not process notification schedules; processing will retry.");
+      console.error("Chroma could not process pending deliveries; processing will retry.");
     } finally {
       running = false;
     }

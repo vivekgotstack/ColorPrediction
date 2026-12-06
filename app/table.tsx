@@ -100,7 +100,7 @@ function BetCard({ game, remaining, busy, offline, submit, refill }: {
   const [amount, setAmount] = useState(String(round?.rules.minStake ?? 10));
   const bet = game?.predictions.find((prediction) => prediction.roundId === round?.id);
   const selected = bet?.color ?? pick;
-  const available = !!round && remaining > 0 && !offline && !bet;
+  const available = !!round && remaining > 0 && !offline && !bet && !game?.maintenance;
   const stake = Number(amount);
   const min = round?.rules.minStake ?? 10;
   const max = round?.rules.maxStake ?? 250;
@@ -138,7 +138,7 @@ function BetCard({ game, remaining, busy, offline, submit, refill }: {
       {game?.canRefill && !bet
         ? <button className="primary" type="button" disabled={busy || offline} onClick={refill}><RotateCw size={16} />Refill play credits</button>
         : <button className="primary" type="submit" disabled={!selected || !valid || !available || busy}>
-          {bet ? <><Check size={17} />Prediction locked</> : <>{busy ? "Submitting…" : "Place prediction"}<ArrowRight size={17} /></>}
+          {bet ? <><Check size={17} />Prediction locked</> : <>{busy ? "Submitting…" : game?.maintenance ? "Paused for maintenance" : "Place prediction"}<ArrowRight size={17} /></>}
         </button>}
     </form>
   </section>;
@@ -215,12 +215,12 @@ function Proof({ result, publishedCommitment }: { result: Result; publishedCommi
   </div>;
 }
 
-function Admin({ onSaved }: { onSaved: () => void }) {
+function Admin({ onSaved, initialTab = "table" }: { onSaved: () => void; initialTab?: "table" | "alerts" }) {
   const [admin, setAdmin] = useState<AdminState | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(true);
-  const [tab, setTab] = useState<"table" | "alerts">("table");
+  const [tab, setTab] = useState(initialTab);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
@@ -325,7 +325,7 @@ export default function Table() {
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
-  const [modal, setModal] = useState<"help" | "admin" | "wallet" | "inbox" | Result | null>(null);
+  const [modal, setModal] = useState<"help" | "admin" | "admin-alerts" | "wallet" | "inbox" | Result | null>(null);
   const last = useRef<{ game: GameState; hostTime: number } | null>(null);
   const commitments = useRef(new Map<number, string>());
   const pending = useRef(false);
@@ -394,7 +394,7 @@ export default function Table() {
     const url = new URL(window.location.href);
     const panel = url.searchParams.get("panel");
     if (panel === "inbox" || panel === "admin") {
-      setModal(panel);
+      setModal(panel === "admin" ? "admin-alerts" : "inbox");
       url.searchParams.delete("panel");
       window.history.replaceState(null, "", url);
     }
@@ -433,7 +433,7 @@ export default function Table() {
         <button type="button" className="wallet" disabled={!game} onClick={() => setModal("wallet")} aria-label={`Wallet, ${game ? credits.format(game.balance) : 0} play credits`}><Coins size={18} /><strong>{game ? credits.format(game.balance) : "—"}</strong><span>CR</span></button>
       </div>
       {game?.maintenance && <div className="maintenance-banner" role="status"><CalendarClock size={18} /><div><strong>{game.maintenance.title}</strong>
-        <span>{round ? "The current round will finish. " : "The table is paused. "}Maintenance ends at {timeFormat.format(game.maintenance.endsAt)}.</span></div></div>}
+        <span>{round ? "Open predictions will settle as scheduled. " : "The table is paused. "}Maintenance ends at {timeFormat.format(game.maintenance.endsAt)}.</span></div></div>}
     </div></header>
     <main className="main-shell">
       <div className="page-intro">
@@ -454,12 +454,12 @@ export default function Table() {
       </div>
       <HistoryCard history={game?.history ?? []} predictions={game?.predictions ?? []} onProof={setModal} onAdmin={() => setModal("admin")} />
     </main>
-    {modal && <Modal title={modal === "admin" ? "Control room" : modal === "help" ? "How to play" : modal === "inbox" ? "Notifications" : modal === "wallet" ? "Wallet" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
+    {modal && <Modal title={modal === "admin" || modal === "admin-alerts" ? "Control room" : modal === "help" ? "How to play" : modal === "inbox" ? "Notifications" : modal === "wallet" ? "Wallet" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
       {modal === "help" ? <div className="help-content">
         <ol><li>Choose red, green, or violet and enter a stake in play credits.</li><li>Lock one prediction before the countdown ends. Each tile shows its payout multiplier and chance of winning.</li><li>If your color is drawn, the payout includes your stake and rounds down to whole credits. Check My predictions for your result.</li></ol>
         <p>Credits belong to this browser. A refill becomes available when your balance falls below the minimum stake.</p>
         {round && <details><summary>Current draw commitment</summary><p className="hash">{round.commitment}</p></details>}
-    </div> : modal === "admin" ? <Admin onSaved={() => refresh.current()} /> : modal === "inbox" || modal === "wallet"
+    </div> : modal === "admin" || modal === "admin-alerts" ? <Admin onSaved={() => refresh.current()} initialTab={modal === "admin-alerts" ? "alerts" : "table"} /> : modal === "inbox" || modal === "wallet"
       ? <Inbox call={api} unread={game?.unread ?? 0} balance={game?.balance ?? 0} onChange={() => refresh.current()} initialTab={modal} />
       : <Proof result={modal} publishedCommitment={commitments.current.get(modal.id)} />}
     </Modal>}

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { GameError, sql, transaction } from "./db";
 import { adminAlerts, adminOwner, cancelSchedule, emit, hasPendingWithdrawal, inbox, maintenance, markRead, removeDevice, requestWithdrawal, resolveWithdrawal, saveDevice, savePreferences, saveSchedule, unread } from "./alerts";
 export { GameError } from "./db";
-import { colors, defaults, drawFromHash, isColor, roundProofInput } from "./game";
+import { colors, drawFromHash, isColor, roundProofInput } from "./game";
 import type { AdminState, Color, GameState, Prediction, Result, Round, Rules, Settings, Triplet } from "./game";
 
 type RoundRow = {
@@ -164,6 +164,7 @@ export function predict(cookie: string | undefined, body: Record<string, unknown
     if (latest?.id !== roundId || latest.result !== null || latest.closes_at <= now) {
       throw new GameError(409, "That round has closed. Choose a color for the next round.");
     }
+    if (maintenance(now)) throw new GameError(409, "Predictions are paused for maintenance.");
     const round = publicRound(latest);
     if (stake < round.rules.minStake || stake > round.rules.maxStake) throw new GameError(400, "That stake is outside the round limits.");
     if (stake > player.balance) throw new GameError(409, "You need more play credits for that stake.");

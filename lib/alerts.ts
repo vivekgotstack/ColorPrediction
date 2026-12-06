@@ -24,9 +24,9 @@ export function emit(key: string, owner: string | null, kind: AlertKind, title: 
   if (!added.changes || !push) return;
   sql(`INSERT INTO push_jobs(alert_id, device_id, next_at)
        SELECT ?, d.id, ? FROM push_devices d LEFT JOIN alert_profiles p ON p.owner = d.owner
-       WHERE ((? IS NULL AND d.owner <> '@admin') OR d.owner = ?)
+       WHERE ((? IS NULL AND (d.owner <> '@admin' OR ? = 'maintenance')) OR d.owner = ?)
        AND (? <> 'round' OR p.rounds = 1) AND (? <> 'newsletter' OR p.newsletters = 1)`)
-    .run(added.lastInsertRowid, now, owner, owner, kind, kind);
+    .run(added.lastInsertRowid, now, owner, kind, owner, kind, kind);
 }
 
 function profile(owner: string) {
@@ -160,9 +160,10 @@ export function resolveWithdrawal(body: Record<string, unknown>) {
 }
 
 export function maintenance(now: number) {
-  return (sql(`SELECT title, ends_at AS endsAt FROM alert_schedules WHERE kind = 'maintenance'
-    AND status IN ('scheduled','active') AND starts_at <= ? AND ends_at > ? LIMIT 1`).get(now, now)
-    as { title: string; endsAt: number } | undefined) ?? null;
+  const active = sql(`SELECT title, ends_at AS endsAt FROM alert_schedules WHERE kind = 'maintenance'
+    AND status IN ('scheduled','active') AND starts_at <= ? AND ends_at > ? LIMIT 1`)
+    .get(now, now) as { title: string; endsAt: number } | undefined;
+  return active ?? null;
 }
 
 export function saveSchedule(value: Record<string, unknown>) {
@@ -226,7 +227,7 @@ export function adminAlerts(): AdminAlerts {
   const withdrawals = sql(`SELECT ${withdrawalFields} FROM withdrawals
     ORDER BY status <> 'pending', id DESC LIMIT 40`).all() as unknown as Withdrawal[];
   const alerts = sql(`SELECT id, kind, title, body, created_at AS createdAt FROM alerts
-    WHERE owner = ? ORDER BY id DESC LIMIT 15`).all(adminOwner) as unknown as AlertItem[];
+    WHERE owner = ? OR (owner IS NULL AND kind = 'maintenance') ORDER BY id DESC LIMIT 15`).all(adminOwner) as unknown as AlertItem[];
   const counts = sql("SELECT status, count(*) AS total FROM push_jobs GROUP BY status").all();
   const key = pushConfig()?.publicKey ?? null;
   const total = (status: string) => Number(counts.find((row) => row.status === status)?.total ?? 0);
