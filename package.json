@@ -20,6 +20,12 @@
     "web-push": "4.0.0",
     "workflow": "5.9.0"
   },
+  "overrides": {
+    "@oclif/core": { "minimatch": "11.0.10" },
+    "@vercel/queue": { "minimatch": "11.0.10" },
+    "@vercel/cli-auth": { "zod": "4.6.7" },
+    "@vercel/cli-config": { "zod": "4.6.7" }
+  },
   "devDependencies": {
     "@types/node": "24.19.4",
     "@types/pg": "8.23.1",

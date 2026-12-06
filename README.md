@@ -27,7 +27,7 @@ Open **Account** in the top bar to create a username and password, sign in, or v
 
 The server creates timed rounds and chooses the result with a 256-bit random seed. The SHA-256 commitment includes the seed, round ID, timestamps, and published rules. The server reveals the seed only after the round closes. The Verify button recomputes the commitment and weighted result in the browser.
 
-SQLite records a single prediction per round and browser session. It updates the stake, prediction, result, and payout in transactions, so duplicate submissions and simultaneous requests cannot debit or pay the same prediction twice. Play balances belong to browser sessions. The database and local credentials are excluded from Git.
+The database records a single prediction per player and round. It updates the stake, prediction, result, and payout in transactions, so duplicate submissions and simultaneous requests cannot debit or pay the same prediction twice. Guest balances stay with their browser. Registered players can recover their balance by signing in. The local database and credentials are excluded from Git.
 
 Local play uses `.data/chroma.db` unless `DATABASE_URL` is configured. A self-hosted Node server can also use SQLite on a persistent disk via `GAME_DB_PATH`.
 

@@ -1,6 +1,6 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { accountSignIn, endPlayerSession, GameError, manageAlerts, playerAlerts, predict, readAdmin, readGame, readPlayers, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
-import { scheduleDelivery } from "../../../lib/workflow";
+import { scheduleDelivery } from "../../../lib/delivery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

@@ -180,7 +180,7 @@ function passwordDigest(password: string, salt: string) {
   });
 }
 
-export async async function accountSignIn(cookie: string | undefined, body: Record<string, unknown>) {
+export async function accountSignIn(cookie: string | undefined, body: Record<string, unknown>) {
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
   const { password } = body;
   const register = body.action === "account.register";
@@ -310,8 +310,9 @@ async function requireAdmin(cookie: string | undefined) {
 }
 
 async function adminState(): Promise<AdminState> {
+  const current = await config();
   const changes = await sql("SELECT revision, at FROM config_changes ORDER BY revision DESC LIMIT 5").all() as AdminState["changes"];
-  return { ...config(), changes };
+  return { ...current, changes };
 }
 
 export async function signIn(password: unknown) {
