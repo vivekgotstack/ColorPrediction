@@ -62,6 +62,53 @@ export interface GameState {
   history: Result[];
   predictions: Prediction[];
   canRefill: boolean;
+  unread: number;
+  maintenance: { title: string; endsAt: number } | null;
+}
+
+export type AlertKind = "round" | "wallet" | "withdrawal" | "maintenance" | "newsletter";
+
+export interface AlertItem {
+  id: number;
+  kind: AlertKind;
+  title: string;
+  body: string;
+  createdAt: number;
+}
+
+export interface Withdrawal {
+  id: number;
+  amount: number;
+  status: "pending" | "approved" | "declined";
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface InboxState {
+  alerts: AlertItem[];
+  seen: number;
+  rounds: boolean;
+  newsletters: boolean;
+  pushKey: string | null;
+  withdrawals: Withdrawal[];
+}
+
+export interface AlertSchedule {
+  id: number;
+  kind: "maintenance" | "newsletter";
+  title: string;
+  body: string;
+  startsAt: number;
+  endsAt: number | null;
+  status: "scheduled" | "active" | "done" | "cancelled";
+}
+
+export interface AdminAlerts {
+  alerts: AlertItem[];
+  schedules: AlertSchedule[];
+  withdrawals: Withdrawal[];
+  pushKey: string | null;
+  delivery: { mode: "rabbitmq" | "direct" | "inbox", pending: number, failed: number, sent: number };
 }
 
 export interface AdminState {

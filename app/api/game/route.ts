@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { GameError, predict, readAdmin, readGame, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
+import { GameError, manageAlerts, playerAlerts, predict, readAdmin, readGame, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,6 +91,20 @@ export async function POST(request: NextRequest) {
         return json(predict(accessInfo.player, body));
       case "refill":
         return json(refill(accessInfo.player));
+      case "alerts.read":
+      case "alerts.seen":
+      case "alerts.preferences":
+      case "alerts.subscribe":
+      case "alerts.unsubscribe":
+      case "withdrawal.request":
+        return json(playerAlerts(accessInfo.player, body));
+      case "admin.alerts.read":
+      case "admin.alerts.schedule":
+      case "admin.alerts.cancel":
+      case "admin.alerts.subscribe":
+      case "admin.alerts.unsubscribe":
+      case "admin.withdrawal.resolve":
+        return json(manageAlerts(accessInfo.admin, body));
       case "admin.read":
         return json(readAdmin(accessInfo.admin));
       case "admin.save":

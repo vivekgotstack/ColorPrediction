@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { GameError, sql, transaction } from "./db";
+import { adminAlerts, adminOwner, cancelSchedule, emit, hasPendingWithdrawal, inbox, maintenance, markRead, removeDevice, requestWithdrawal, resolveWithdrawal, saveDevice, savePreferences, saveSchedule, unread } from "./alerts";
+export { GameError } from "./db";
 import { colors, defaults, drawFromHash, isColor, roundProofInput } from "./game";
 import type { AdminState, Color, GameState, Prediction, Result, Round, Rules, Settings, Triplet } from "./game";
 
@@ -16,74 +16,10 @@ type RoundRow = {
 };
 type PlayerRow = { balance: number; refill_at: number };
 type ConfigRow = { data: string; revision: number };
-type Store = { db: DatabaseSync; statements: Map<string, StatementSync> };
-
-const persistent = globalThis as typeof globalThis & { chromaStore?: Store };
 const sessionMs = 8 * 60 * 60 * 1000;
 const loginWindow = 10 * 60 * 1000;
 const tokenFormat = /^[a-f0-9]{64}$/;
 
-export class GameError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
-
-function store() {
-  if (persistent.chromaStore) return persistent.chromaStore;
-  const path = resolve(/* turbopackIgnore: true */ process.env.GAME_DB_PATH || ".data/chroma.db");
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(path, { timeout: 2500, enableForeignKeyConstraints: true });
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = FULL;
-    CREATE TABLE IF NOT EXISTS config (
-      id INTEGER PRIMARY KEY CHECK(id = 1), data TEXT NOT NULL, revision INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS rounds (
-      id INTEGER PRIMARY KEY, opens_at INTEGER NOT NULL, closes_at INTEGER NOT NULL,
-      seed TEXT NOT NULL, commitment TEXT NOT NULL, rules TEXT NOT NULL,
-      result TEXT CHECK(result IN ('red','green','violet'))
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS players (
-      id TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0), refill_at INTEGER NOT NULL DEFAULT 0
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS predictions (
-      player_id TEXT NOT NULL REFERENCES players(id), round_id INTEGER NOT NULL REFERENCES rounds(id),
-      color TEXT NOT NULL CHECK(color IN ('red','green','violet')), stake INTEGER NOT NULL CHECK(stake > 0),
-      reward INTEGER CHECK(reward >= 0), PRIMARY KEY(player_id, round_id)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS predictions_round ON predictions(round_id);
-    CREATE TABLE IF NOT EXISTS admin_sessions (id TEXT PRIMARY KEY, expires INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS login_failures (attempted_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS config_changes (revision INTEGER PRIMARY KEY, at INTEGER NOT NULL) STRICT;
-  `);
-  db.prepare("INSERT OR IGNORE INTO config (id, data, revision) VALUES (1, ?, 1)").run(JSON.stringify(defaults));
-  persistent.chromaStore = { db, statements: new Map() };
-  return persistent.chromaStore;
-}
-
-function sql(query: string) {
-  const { db, statements } = store();
-  const cached = statements.get(query);
-  if (cached) return cached;
-  const statement = db.prepare(query);
-  statements.set(query, statement);
-  return statement;
-}
-
-function transaction<T>(work: () => T, write = true): T {
-  const { db } = store();
-  db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
-  try {
-    const result = work();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("hex");
@@ -122,12 +58,26 @@ function settle(row: RoundRow) {
        ) WHERE id IN (SELECT player_id FROM predictions WHERE round_id = ? AND reward > 0)`)
     .run(round.id, round.id);
   sql("UPDATE rounds SET result = ? WHERE id = ?").run(result, round.id);
+  const now = Date.now();
+  for (const entry of sql("SELECT player_id, reward FROM predictions WHERE round_id = ?").all(round.id)) {
+    emit(`round:${round.id}:${entry.player_id}`, String(entry.player_id), "round", `Round #${round.id} settled`,
+      entry.reward ? `${result} won. Your payout was ${entry.reward} CR.` : `${result} won this round.`, now);
+  }
+}
+
+export function settleExpiredRound() {
+  const latest = latestRound();
+  if (latest?.result !== null || latest.closes_at > Date.now()) return;
+  transaction(() => {
+    const current = latestRound();
+    if (current?.result === null && current.closes_at <= Date.now()) settle(current);
+  });
 }
 
 function advance(latest: RoundRow | undefined, settings: Settings, now: number): Round | null {
   if (latest?.result === null && latest.closes_at > now) return publicRound(latest);
   if (latest?.result === null) settle(latest);
-  if (settings.paused) return null;
+  if (settings.paused || maintenance(now)) return null;
 
   const { weights, payouts, minStake, maxStake } = settings;
   const round = {
@@ -154,7 +104,8 @@ function state(id: string, player: PlayerRow, settings: Settings, round: Round |
     .all(id) as unknown as Prediction[];
   return {
     now, round, predictions, tableName: settings.tableName, balance: player.balance,
-    canRefill: player.balance < (round?.rules.minStake ?? settings.minStake) && now >= player.refill_at,
+    unread: unread(id), maintenance: maintenance(now),
+    canRefill: player.balance < (round?.rules.minStake ?? settings.minStake) && now >= player.refill_at && !hasPendingWithdrawal(id),
     history: past.map((row): Result => ({ ...publicRound(row), result: row.result!, seed: row.seed })),
   };
 }
@@ -168,7 +119,7 @@ export function readGame(cookie: string | undefined) {
     const { settings } = config();
     if (!id || !player) return null;
     if (latest?.result === null && latest.closes_at > now) return state(id, player, settings, publicRound(latest), now);
-    if (settings.paused && latest?.result !== null) return state(id, player, settings, null, now);
+    if ((settings.paused || maintenance(now)) && latest?.result !== null) return state(id, player, settings, null, now);
     return null;
   }, false);
   if (snapshot) return { state: snapshot, playerToken: undefined };
@@ -218,6 +169,7 @@ export function predict(cookie: string | undefined, body: Record<string, unknown
     if (stake > player.balance) throw new GameError(409, "You need more play credits for that stake.");
     sql("INSERT INTO predictions (player_id, round_id, color, stake) VALUES (?, ?, ?, ?)").run(id, roundId, color, stake);
     sql("UPDATE players SET balance = balance - ? WHERE id = ?").run(stake, id);
+    emit(`predict:${roundId}:${id}`, id, "round", "Prediction locked", `You staked ${stake} CR on ${color} in round #${roundId}.`, now, false);
     return state(id, { ...player, balance: player.balance - stake }, settings, round, now);
   });
 }
@@ -229,12 +181,13 @@ export function refill(cookie: string | undefined) {
     const { settings } = config();
     const round = advance(latestRound(), settings, now);
     const player = lookupPlayer(id)!;
-    if (player.balance >= (round?.rules.minStake ?? settings.minStake) || now < player.refill_at) {
+    if (player.balance >= (round?.rules.minStake ?? settings.minStake) || now < player.refill_at || hasPendingWithdrawal(id)) {
       throw new GameError(409, "Refills are available when your balance is below the minimum stake.");
     }
     const balance = Math.max(settings.startingCredits, round?.rules.minStake ?? settings.minStake);
     const refill_at = now + 60_000;
     sql("UPDATE players SET balance = ?, refill_at = ? WHERE id = ?").run(balance, refill_at, id);
+    emit(`refill:${id}:${now}`, id, "wallet", "Play credits refilled", `Your available balance is ${balance} CR.`, now, false);
     return state(id, { balance, refill_at }, settings, round, now);
   });
 }
@@ -318,11 +271,16 @@ export function saveAdmin(cookie: string | undefined, body: Record<string, unkno
   return transaction(() => {
     requireAdmin(cookie);
     const settings = validateSettings(body.settings);
-    const { revision } = config();
+    const { revision, settings: previous } = config();
     if (body.revision !== revision) throw new GameError(409, "Settings changed in another session. Reopen the control room to refresh them.");
     const next = revision + 1;
     sql("UPDATE config SET data = ?, revision = ? WHERE id = 1").run(JSON.stringify(settings), next);
-    sql("INSERT INTO config_changes (revision, at) VALUES (?, ?)").run(next, Date.now());
+    const now = Date.now();
+    sql("INSERT INTO config_changes (revision, at) VALUES (?, ?)").run(next, now);
+    if (previous.paused !== settings.paused) {
+      emit(`table:${next}`, null, "maintenance", settings.paused ? "Table pause scheduled" : "Table pause lifted",
+        settings.paused ? "New rounds will pause after the current draw." : "Rounds can open outside scheduled maintenance.", now);
+    }
     return adminState();
   });
 }
@@ -332,4 +290,35 @@ export function signOut(cookie: string | undefined) {
   if (password && cookie && tokenFormat.test(cookie)) {
     sql("DELETE FROM admin_sessions WHERE id = ?").run(adminId(cookie, password));
   }
+}
+
+export function playerAlerts(cookie: string | undefined, body: Record<string, unknown>) {
+  return transaction(() => {
+    const { id } = requirePlayer(cookie);
+    switch (body.action) {
+      case "alerts.read": return inbox(id);
+      case "alerts.seen": return markRead(id, body.latest);
+      case "alerts.preferences": return savePreferences(id, body);
+      case "alerts.subscribe": return saveDevice(id, body.subscription);
+      case "alerts.unsubscribe": return removeDevice(id, body.endpoint);
+      case "withdrawal.request": return requestWithdrawal(id, body);
+      default: throw new GameError(400, "Unknown notification action.");
+    }
+  }, body.action !== "alerts.read");
+}
+
+export function manageAlerts(cookie: string | undefined, body: Record<string, unknown>) {
+  return transaction(() => {
+    requireAdmin(cookie);
+    switch (body.action) {
+      case "admin.alerts.read": return adminAlerts();
+      case "admin.alerts.schedule": saveSchedule(body); break;
+      case "admin.alerts.cancel": cancelSchedule(body.id); break;
+      case "admin.withdrawal.resolve": resolveWithdrawal(body); break;
+      case "admin.alerts.subscribe": return saveDevice(adminOwner, body.subscription);
+      case "admin.alerts.unsubscribe": return removeDevice(adminOwner, body.endpoint);
+      default: throw new GameError(400, "Unknown admin notification action.");
+    }
+    return adminAlerts();
+  }, body.action !== "admin.alerts.read");
 }

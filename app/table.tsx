@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, Check, ChevronRight, CircleHelp, Clock3, Coins, Crosshair, History, LockKeyhole, RotateCw, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Bell, CalendarClock, Check, ChevronRight, CircleHelp, Clock3, Coins, Crosshair, History, LockKeyhole, RotateCw, ShieldCheck, X } from "lucide-react";
 import { colors, drawFromHash, presets, roundProofInput } from "../lib/game";
 import type { AdminState, Color, GameState, Prediction, Result, Round, Settings } from "../lib/game";
+import { AdminAlertTools, Inbox } from "./alerts";
 
 const credits = new Intl.NumberFormat("en-US");
 const timeFormat = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -219,6 +220,7 @@ function Admin({ onSaved }: { onSaved: () => void }) {
   const [draft, setDraft] = useState<Settings | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(true);
+  const [tab, setTab] = useState<"table" | "alerts">("table");
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
@@ -246,6 +248,7 @@ function Admin({ onSaved }: { onSaved: () => void }) {
         await api({ action: "admin.signOut" });
         setAdmin(null);
         setDraft(null);
+        setTab("table");
       } else {
         const body = target === "login" ? { action: "admin.signIn", password } : { action: "admin.save", settings: draft, revision: admin?.revision };
         const data = await api<AdminState>(body);
@@ -275,7 +278,13 @@ function Admin({ onSaved }: { onSaved: () => void }) {
     <button className="primary" type="submit" disabled={busy || !password}><LockKeyhole size={16} />Sign in</button>
   </form>;
 
-  return <form className="admin-form" onSubmit={(event) => void action(event, "save")}>
+  return <div className="alert-stack">
+    <div className="segmented alert-tabs" aria-label="Control room sections">
+      <button type="button" aria-pressed={tab === "table"} onClick={() => setTab("table")}>Table settings</button>
+      <button type="button" aria-pressed={tab === "alerts"} onClick={() => setTab("alerts")}>Alerts &amp; withdrawals</button>
+    </div>
+    {tab === "alerts" ? <AdminAlertTools call={api} onChange={onSaved} signOut={() => void action(null, "logout")} />
+      : <form className="admin-form" onSubmit={(event) => void action(event, "save")}>
     <p className="muted">Open rounds keep their published odds, stakes, and payouts.</p>
     <label>Table name<input value={draft.tableName} maxLength={36} required onChange={(event) => update("tableName", event.target.value)} /></label>
     <div className="admin-grid">
@@ -306,7 +315,8 @@ function Admin({ onSaved }: { onSaved: () => void }) {
     {notice && <p role={notice.error ? "alert" : "status"} className={`form-notice${notice.error ? " error" : ""}`}>{notice.text}</p>}
     <div className="admin-actions"><button className="primary" type="submit" disabled={busy}>Save settings</button><button className="secondary" type="button" disabled={busy} onClick={() => void action(null, "logout")}>Sign out</button></div>
     {admin.changes.length > 0 && <details><summary>Recent settings changes</summary><ul>{admin.changes.map((change) => <li key={change.revision}>Revision {change.revision} · {new Date(change.at).toLocaleString()}</li>)}</ul></details>}
-  </form>;
+  </form>}
+  </div>;
 }
 
 export default function Table() {
@@ -315,11 +325,12 @@ export default function Table() {
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
-  const [modal, setModal] = useState<"help" | "admin" | Result | null>(null);
+  const [modal, setModal] = useState<"help" | "admin" | "wallet" | "inbox" | Result | null>(null);
   const last = useRef<{ game: GameState; hostTime: number } | null>(null);
   const commitments = useRef(new Map<number, string>());
   const pending = useRef(false);
   const refresh = useRef<() => void>(() => undefined);
+  const handledLaunch = useRef(false);
 
   const receive = useCallback((data: GameState, started: number) => {
     if (last.current && last.current.game.now > data.now) return;
@@ -377,6 +388,18 @@ export default function Table() {
     };
   }, [receive]);
 
+  useEffect(() => {
+    if (!game || handledLaunch.current) return;
+    handledLaunch.current = true;
+    const url = new URL(window.location.href);
+    const panel = url.searchParams.get("panel");
+    if (panel === "inbox" || panel === "admin") {
+      setModal(panel);
+      url.searchParams.delete("panel");
+      window.history.replaceState(null, "", url);
+    }
+  }, [game]);
+
   async function mutate(body: Record<string, unknown>, success: string) {
     if (pending.current) return;
     pending.current = true;
@@ -403,8 +426,14 @@ export default function Table() {
       <a href="/" className="brand" aria-label="Chroma home"><Sigil /><span>CHROMA<span className="brand-period">.</span></span></a>
       <div className="topbar-actions">
         <button className="help-button" type="button" onClick={() => setModal("help")}><CircleHelp size={17} /><span>How to play</span></button>
-        <div className="wallet" aria-label={`${game ? credits.format(game.balance) : 0} play credits`}><Coins size={18} /><strong>{game ? credits.format(game.balance) : "—"}</strong><span>CR</span></div>
+        <button className="inbox-button" type="button" disabled={!game} onClick={() => setModal("inbox")}
+          aria-label={game?.unread ? `Notifications, ${game.unread} unread` : "Notifications"}><Bell size={18} />
+          {!!game?.unread && <span aria-hidden="true">{game.unread > 99 ? "99+" : game.unread}</span>}
+        </button>
+        <button type="button" className="wallet" disabled={!game} onClick={() => setModal("wallet")} aria-label={`Wallet, ${game ? credits.format(game.balance) : 0} play credits`}><Coins size={18} /><strong>{game ? credits.format(game.balance) : "—"}</strong><span>CR</span></button>
       </div>
+      {game?.maintenance && <div className="maintenance-banner" role="status"><CalendarClock size={18} /><div><strong>{game.maintenance.title}</strong>
+        <span>{round ? "The current round will finish. " : "The table is paused. "}Maintenance ends at {timeFormat.format(game.maintenance.endsAt)}.</span></div></div>}
     </div></header>
     <main className="main-shell">
       <div className="page-intro">
@@ -425,12 +454,14 @@ export default function Table() {
       </div>
       <HistoryCard history={game?.history ?? []} predictions={game?.predictions ?? []} onProof={setModal} onAdmin={() => setModal("admin")} />
     </main>
-    {modal && <Modal title={modal === "admin" ? "Control room" : modal === "help" ? "How to play" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
+    {modal && <Modal title={modal === "admin" ? "Control room" : modal === "help" ? "How to play" : modal === "inbox" ? "Notifications" : modal === "wallet" ? "Wallet" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
       {modal === "help" ? <div className="help-content">
         <ol><li>Choose red, green, or violet and enter a stake in play credits.</li><li>Lock one prediction before the countdown ends. Each tile shows its payout multiplier and chance of winning.</li><li>If your color is drawn, the payout includes your stake and rounds down to whole credits. Check My predictions for your result.</li></ol>
         <p>Credits belong to this browser. A refill becomes available when your balance falls below the minimum stake.</p>
         {round && <details><summary>Current draw commitment</summary><p className="hash">{round.commitment}</p></details>}
-    </div> : modal === "admin" ? <Admin onSaved={() => refresh.current()} /> : <Proof result={modal} publishedCommitment={commitments.current.get(modal.id)} />}
+    </div> : modal === "admin" ? <Admin onSaved={() => refresh.current()} /> : modal === "inbox" || modal === "wallet"
+      ? <Inbox call={api} unread={game?.unread ?? 0} balance={game?.balance ?? 0} onChange={() => refresh.current()} initialTab={modal} />
+      : <Proof result={modal} publishedCommitment={commitments.current.get(modal.id)} />}
     </Modal>}
   </>;
 }
