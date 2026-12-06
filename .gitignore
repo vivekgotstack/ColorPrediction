@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+coverage/
+.vercel/
+.data/
+.env*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+Thumbs.db
+*.pem
