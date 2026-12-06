@@ -218,7 +218,7 @@ async function publishDue(now: number) {
 }
 
 export async function processSchedules() {
-  transaction(async () => await publishDue(Date.now()));
+  await transaction(() => publishDue(Date.now()));
 }
 
 export async function adminAlerts(): Promise<AdminAlerts> {

@@ -65,10 +65,10 @@ async async function deliver(id: number, keys: PushKeys) {
 
 async function due(useQueue: boolean) {
   const now = Date.now();
-  return await sql(`SELECT id FROM push_jobs WHERE status = 'pending' AND next_at <= ?
+  const rows = await sql(`SELECT id FROM push_jobs WHERE status = 'pending' AND next_at <= ?
     AND coalesce(leased_until, 0) <= ? AND coalesce(queued_at, 0) <= ?
-    ORDER BY next_at, id LIMIT ?`).all(now, now, useQueue ? now - queueLeaseMs : now, jobBatch)
-    .map((row) => Number(row.id));
+    ORDER BY next_at, id LIMIT ?`).all(now, now, useQueue ? now - queueLeaseMs : now, jobBatch);
+  return rows.map((row) => Number(row.id));
 }
 
 async function handleMessage(channel: ConfirmChannel, message: ConsumeMessage, keys: PushKeys) {
@@ -130,6 +130,13 @@ async function publish(ids: number[], url: string, keys: PushKeys) {
   }
 }
 
+export async function deliverPendingPush() {
+  const keys = pushConfig();
+  if (!keys || process.env.RABBITMQ_URL) return;
+  const ids = (await due(false)).slice(0, 4);
+  await Promise.all(ids.map((id) => deliver(id, keys)));
+}
+
 export function startDelivery() {
   const host = globalThis as typeof globalThis & { chromaDelivery?: boolean };
   if (host.chromaDelivery) return;
@@ -138,14 +145,14 @@ export function startDelivery() {
   let retryBrokerAt = 0;
 
   async function tick() {
+    if (running) return;
+    running = true;
     try {
       await processSchedules();
       await settleExpiredRound();
     } catch {
       console.error("Chroma could not process notification schedules; processing will retry.");
     }
-    if (running) return;
-    running = true;
     try {
       const keys = pushConfig();
       if (!keys) return;
@@ -158,8 +165,7 @@ export function startDelivery() {
           console.error("Chroma could not connect to or publish through RabbitMQ; queued notifications will retry.");
         }
       } else {
-        const ids = (await due(false)).slice(0, 4);
-        await Promise.allSettled(ids.map((id) => await deliver(id, keys)));
+        await deliverPendingPush();
       }
     } catch {
       console.error("Chroma could not process pending deliveries; processing will retry.");
