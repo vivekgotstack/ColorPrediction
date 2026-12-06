@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, Bell, CalendarClock, Check, ChevronRight, CircleHelp, Clock3, Coins, Crosshair, History, LockKeyhole, RotateCw, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Bell, CalendarClock, Check, ChevronRight, CircleHelp, Clock3, Coins, Crosshair, History, LockKeyhole, RotateCw, ShieldCheck, UserRound, X } from "lucide-react";
 import { colors, drawFromHash, presets, roundProofInput } from "../lib/game";
-import type { AdminState, Color, GameState, Prediction, Result, Round, Settings } from "../lib/game";
+import type { AdminState, Color, GameState, PlayerSummary, Prediction, Result, Round, Settings } from "../lib/game";
 import { AdminAlertTools, Inbox } from "./alerts";
 
 const credits = new Intl.NumberFormat("en-US");
@@ -70,11 +70,6 @@ function RoundCard({ round, remaining, history, ready, onProof }: {
       <span className={`status-badge ${status === "Live" ? "active" : ""}`}><i />{status}</span>
     </div>
     <div className="round-stage">
-      <div className={`radar ${status === "Live" ? "running" : ""}`} aria-hidden="true">
-        <span className="radar-cross" /><span className="radar-ring outer" /><span className="radar-ring ticks" /><span className="radar-ring inner" />
-        <span className="radar-sweep" /><span className="radar-core"><i /><i /><i /></span>
-        <span className="radar-bead red" /><span className="radar-bead green" /><span className="radar-bead violet" />
-      </div>
       <div className="countdown">
         <span className="micro">{status === "Drawing" ? "Awaiting result" : "Round closes in"}</span>
         <div className={`clock ${round && seconds <= 5 ? "closing" : ""}`} aria-label={`${seconds} seconds remaining`}>{round ? clock : "–:––"}</div>
@@ -173,7 +168,7 @@ function HistoryCard({ history, predictions, onProof, onAdmin }: {
         {!predictions.length && <p className="empty">Your locked predictions will appear here.</p>}
       </>}
     </div>
-    <div className="chassis"><button type="button" className="screw" onClick={onAdmin} aria-label="Open control room"><span /></button></div>
+    <div className="chassis"><button type="button" className="screw" onClick={onAdmin} aria-label="Frame screw"><span /></button></div>
   </section>;
 }
 
@@ -220,7 +215,7 @@ function Admin({ onSaved, initialTab = "table" }: { onSaved: () => void; initial
   const [draft, setDraft] = useState<Settings | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(true);
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState<"table" | "alerts" | "users">(initialTab);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
@@ -282,8 +277,10 @@ function Admin({ onSaved, initialTab = "table" }: { onSaved: () => void; initial
     <div className="segmented alert-tabs" aria-label="Control room sections">
       <button type="button" aria-pressed={tab === "table"} onClick={() => setTab("table")}>Table settings</button>
       <button type="button" aria-pressed={tab === "alerts"} onClick={() => setTab("alerts")}>Alerts &amp; withdrawals</button>
+      <button type="button" aria-pressed={tab === "users"} onClick={() => setTab("users")}>Users</button>
     </div>
     {tab === "alerts" ? <AdminAlertTools call={api} onChange={onSaved} signOut={() => void action(null, "logout")} />
+      : tab === "users" ? <AdminUsers />
       : <form className="admin-form" onSubmit={(event) => void action(event, "save")}>
     <p className="muted">Open rounds keep their published odds, stakes, and payouts.</p>
     <label>Table name<input value={draft.tableName} maxLength={36} required onChange={(event) => update("tableName", event.target.value)} /></label>
@@ -319,18 +316,88 @@ function Admin({ onSaved, initialTab = "table" }: { onSaved: () => void; initial
   </div>;
 }
 
+function AdminUsers() {
+  const [players, setPlayers] = useState<PlayerSummary[]>([]);
+  const [input, setInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [notice, setNotice] = useState("Loading accounts…");
+  useEffect(() => {
+    const abort = new AbortController();
+    void api<PlayerSummary[]>({ action: "admin.players", query: search }, abort.signal).then((result) => {
+      setPlayers(result);
+      setNotice(result.length ? "" : "No matching accounts.");
+    }).catch((error: unknown) => { if (!abort.signal.aborted) setNotice(message(error)); });
+    return () => abort.abort();
+  }, [search]);
+  return <div className="alert-stack">
+    <form className="user-search admin-form" onSubmit={(event) => { event.preventDefault(); setSearch(input.trim()); }}>
+      <label>Search users<input value={input} onChange={(event) => setInput(event.target.value)} maxLength={24} /></label>
+      <button className="secondary" type="submit">Search</button>
+    </form>
+    {notice ? <p className="muted" role="status">{notice}</p> : <div className="history-content"><table><thead><tr><th scope="col">Username</th><th scope="col">Credits</th><th scope="col">Predictions</th></tr></thead>
+      <tbody>{players.map((user) => <tr key={user.username}><td>{user.username}</td><td>{credits.format(user.balance)}</td><td>{credits.format(user.predictions)}</td></tr>)}</tbody></table></div>}
+  </div>;
+}
+
+function AccountPanel({ game, refreshAccount, openWallet }: { game: GameState | null; refreshAccount: () => Promise<void>; openWallet: () => void }) {
+  const [register, setRegister] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function update(action: "account.register" | "account.signIn" | "account.signOut") {
+    setBusy(true);
+    setError("");
+    try {
+      await api({ action, username, password });
+      await refreshAccount();
+      setRegister(false);
+    } catch (failure) {
+      setError(message(failure));
+    } finally {
+      setPassword("");
+      setBusy(false);
+    }
+  }
+
+  return <div className="alert-stack" aria-busy={busy}>
+    {error && <p className="form-notice error" role="alert">{error}</p>}
+    {!game ? <p className="muted" role="status">Loading account…</p> : game.account ? <>
+      <div className="account-overview"><UserRound size={22} /><div><strong>{game.account.username}</strong><p>Joined {new Date(game.account.createdAt).toLocaleDateString()}</p></div></div>
+      <div className="account-overview"><Coins size={20} /><div><strong>{credits.format(game.balance)} CR</strong><p>Available play credits</p></div></div>
+      <div className="admin-actions"><button className="primary" type="button" onClick={openWallet}>Open wallet</button>
+        <button className="secondary" type="button" disabled={busy} onClick={() => void update("account.signOut")}>Sign out</button></div>
+    </> : <>
+      <div className="segmented alert-tabs" aria-label="Account access">
+        <button type="button" aria-pressed={!register} onClick={() => { setRegister(false); setError(""); setPassword(""); }}>Sign in</button>
+        <button type="button" aria-pressed={register} onClick={() => { setRegister(true); setError(""); setPassword(""); }}>Create account</button>
+      </div>
+      {register && <p className="muted">Keep your guest balance and predictions when you create an account.</p>}
+      <form className="admin-form" onSubmit={(event) => { event.preventDefault(); void update(register ? "account.register" : "account.signIn"); }}>
+        <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" autoCapitalize="none" required minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" /></label>
+        <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={register ? "new-password" : "current-password"} required minLength={12} maxLength={128} /></label>
+        <button type="submit" className="primary" disabled={busy}>{register ? "Create account" : "Sign in"}</button>
+      </form>
+    </>}
+  </div>;
+}
+
 export default function Table() {
   const [game, setGame] = useState<GameState | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
-  const [modal, setModal] = useState<"help" | "admin" | "admin-alerts" | "wallet" | "inbox" | Result | null>(null);
+  const [modal, setModal] = useState<"help" | "admin" | "admin-alerts" | "account" | "wallet" | "inbox" | Result | null>(null);
   const last = useRef<{ game: GameState; hostTime: number } | null>(null);
   const commitments = useRef(new Map<number, string>());
   const pending = useRef(false);
+  const accountVersion = useRef(0);
   const refresh = useRef<() => void>(() => undefined);
   const handledLaunch = useRef(false);
+  const controlRoomClicks = useRef(0);
+  const openAdminAlerts = useRef(false);
 
   const receive = useCallback((data: GameState, started: number) => {
     if (last.current && last.current.game.now > data.now) return;
@@ -358,9 +425,10 @@ export default function Table() {
       running = true;
       if (!pending.current) {
         try {
+          const version = accountVersion.current;
           const started = performance.now();
           const result = await api<GameState>(undefined, abort.signal);
-          if (!abort.signal.aborted && !pending.current) receive(result, started);
+          if (!abort.signal.aborted && !pending.current && version === accountVersion.current) receive(result, started);
         } catch {
           if (!abort.signal.aborted) setOffline(true);
         }
@@ -394,11 +462,29 @@ export default function Table() {
     const url = new URL(window.location.href);
     const panel = url.searchParams.get("panel");
     if (panel === "inbox" || panel === "admin") {
-      setModal(panel === "admin" ? "admin-alerts" : "inbox");
+      if (panel === "admin") openAdminAlerts.current = true;
+      else setModal("inbox");
       url.searchParams.delete("panel");
       window.history.replaceState(null, "", url);
     }
   }, [game]);
+
+  function activateScrew() {
+    controlRoomClicks.current += 1;
+    if (controlRoomClicks.current < 15) return;
+    controlRoomClicks.current = 0;
+    setModal(openAdminAlerts.current ? "admin-alerts" : "admin");
+    openAdminAlerts.current = false;
+  }
+
+  async function refreshAccount() {
+    accountVersion.current += 1;
+    last.current = null;
+    setGame(null);
+    setFeedback(null);
+    const started = performance.now();
+    receive(await api<GameState>(), started);
+  }
 
   async function mutate(body: Record<string, unknown>, success: string) {
     if (pending.current) return;
@@ -423,9 +509,10 @@ export default function Table() {
   const title = game?.tableName ?? "The Color Table";
   return <>
     <header className="topbar"><div className="topbar-inner">
-      <a href="/" className="brand" aria-label="Chroma home"><Sigil /><span>CHROMA<span className="brand-period">.</span></span></a>
+      <a href="/" className="brand" aria-label="Chroma home"><Sigil /><span>Chroma</span></a>
       <div className="topbar-actions">
         <button className="help-button" type="button" onClick={() => setModal("help")}><CircleHelp size={17} /><span>How to play</span></button>
+        <button className="account-button" type="button" disabled={!game} onClick={() => setModal("account")} aria-label={game?.account ? `Account, ${game.account.username}` : "Account"}><UserRound size={17} /><span>Account</span></button>
         <button className="inbox-button" type="button" disabled={!game} onClick={() => setModal("inbox")}
           aria-label={game?.unread ? `Notifications, ${game.unread} unread` : "Notifications"}><Bell size={18} />
           {!!game?.unread && <span aria-hidden="true">{game.unread > 99 ? "99+" : game.unread}</span>}
@@ -437,12 +524,12 @@ export default function Table() {
     </div></header>
     <main className="main-shell">
       <div className="page-intro">
-        <div><p className="eyebrow"><span /> COLOR PREDICTION</p><h1>{title}<span>.</span></h1><p className="tagline">Pick a color. Lock your stake. Watch the draw.</p></div>
+        <h1>{title}</h1>
         <div className="credit-tag"><Coins size={15} /> Play credits only</div>
       </div>
       <div className="table-grid">
         <RoundCard round={round} remaining={remaining} history={game?.history ?? []} ready={!!game} onProof={setModal} />
-        <BetCard key={round?.id ?? "waiting"} game={game} remaining={remaining} busy={busy} offline={offline}
+        <BetCard key={`${round?.id ?? "waiting"}:${game?.account?.username ?? "guest"}`} game={game} remaining={remaining} busy={busy} offline={offline}
           submit={(color, stake, roundId) => void mutate({ action: "predict", color, stake, roundId }, `Prediction locked for round #${roundId}.`)}
           refill={() => void mutate({ action: "refill" }, "Your play credits have been refilled.")} />
       </div>
@@ -452,14 +539,15 @@ export default function Table() {
           : lastBet ? <span>Round #{lastBet.roundId} · {lastBet.reward ? `You won ${credits.format(lastBet.reward)} CR.` : `The draw was ${lastBet.result}.`}</span>
           : feedback ? <span>{feedback.text}</span> : <span><ShieldCheck size={15} /> Each round has a verifiable draw.</span>}
       </div>
-      <HistoryCard history={game?.history ?? []} predictions={game?.predictions ?? []} onProof={setModal} onAdmin={() => setModal("admin")} />
+      <HistoryCard history={game?.history ?? []} predictions={game?.predictions ?? []} onProof={setModal} onAdmin={activateScrew} />
     </main>
-    {modal && <Modal title={modal === "admin" || modal === "admin-alerts" ? "Control room" : modal === "help" ? "How to play" : modal === "inbox" ? "Notifications" : modal === "wallet" ? "Wallet" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
+    {modal && <Modal title={modal === "admin" || modal === "admin-alerts" ? "Control room" : modal === "help" ? "How to play" : modal === "account" ? "Account" : modal === "inbox" ? "Notifications" : modal === "wallet" ? "Wallet" : `Draw proof · #${modal.id}`} onDismiss={() => setModal(null)}>
       {modal === "help" ? <div className="help-content">
         <ol><li>Choose red, green, or violet and enter a stake in play credits.</li><li>Lock one prediction before the countdown ends. Each tile shows its payout multiplier and chance of winning.</li><li>If your color is drawn, the payout includes your stake and rounds down to whole credits. Check My predictions for your result.</li></ol>
-        <p>Credits belong to this browser. A refill becomes available when your balance falls below the minimum stake.</p>
+        <p>Guest credits stay in this browser. Create an account to keep your balance and predictions when you sign in on another device.</p>
         {round && <details><summary>Current draw commitment</summary><p className="hash">{round.commitment}</p></details>}
-    </div> : modal === "admin" || modal === "admin-alerts" ? <Admin onSaved={() => refresh.current()} initialTab={modal === "admin-alerts" ? "alerts" : "table"} /> : modal === "inbox" || modal === "wallet"
+    </div> : modal === "admin" || modal === "admin-alerts" ? <Admin onSaved={() => refresh.current()} initialTab={modal === "admin-alerts" ? "alerts" : "table"} />
+      : modal === "account" ? <AccountPanel game={game} refreshAccount={refreshAccount} openWallet={() => setModal("wallet")} /> : modal === "inbox" || modal === "wallet"
       ? <Inbox call={api} unread={game?.unread ?? 0} balance={game?.balance ?? 0} onChange={() => refresh.current()} initialTab={modal} />
       : <Proof result={modal} publishedCommitment={commitments.current.get(modal.id)} />}
     </Modal>}

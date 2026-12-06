@@ -15,9 +15,13 @@ Open [the table](http://127.0.0.1:3000). For the production build, run `npm run 
 
 ## Control room
 
-Click the small slotted screw in the bottom-right corner of the Round history card. Set `ADMIN_PASSWORD` in `.env.local` and restart the server to enable sign-in. To generate a password for a new checkout, run `node -p "require('node:crypto').randomBytes(24).toString('base64url')"`. Add the generated value as `ADMIN_PASSWORD=...` in `.env.local`.
+Click or tap the small slotted screw in the bottom-right corner of the Round history card 15 times to open the control room. Set `ADMIN_PASSWORD` in `.env.local` and restart the server to enable sign-in. To generate a password for a new checkout, run `node -p "require('node:crypto').randomBytes(24).toString('base64url')"`. Add the generated value as `ADMIN_PASSWORD=...` in `.env.local`.
 
 The control room offers difficulty presets, individual color odds and payouts, round length, stake limits, starting credits, a table name, and a pause switch. Changes to the round rules apply to the next round. A pause takes effect after the current round closes. Changing the admin password invalidates existing admin sessions.
+
+## Player accounts
+
+Open **Account** in the top bar to create a username and password, sign in, or view your play-credit balance. Registering preserves your guest balance and history. Signing in on another device loads the same account. The control room’s **Users** tab lists registered players and their balances and prediction counts.
 
 ## Round integrity
 

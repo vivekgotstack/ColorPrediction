@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { GameError, manageAlerts, playerAlerts, predict, readAdmin, readGame, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
+import { accountSignIn, endPlayerSession, GameError, manageAlerts, playerAlerts, predict, readAdmin, readGame, readPlayers, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,10 +22,12 @@ function access(request: NextRequest, write: boolean) {
   const secure = expected.startsWith("https://");
   const prefix = secure ? "__Host-" : "";
   const playerName = `${prefix}chroma_player`;
+  const accountName = `${prefix}chroma_account`;
   const adminName = `${prefix}chroma_admin`;
+  const account = request.cookies.get(accountName)?.value;
   return {
-    playerName, adminName,
-    player: request.cookies.get(playerName)?.value,
+    playerName, accountName, adminName, account,
+    player: account ?? request.cookies.get(playerName)?.value,
     admin: request.cookies.get(adminName)?.value,
     cookie: { httpOnly: true, secure, sameSite: "strict" as const, path: "/" },
   };
@@ -76,6 +78,7 @@ export function GET(request: NextRequest) {
     const { state, playerToken } = readGame(accessInfo.player);
     const response = json(state);
     if (playerToken) response.cookies.set(accessInfo.playerName, playerToken, { ...accessInfo.cookie, maxAge: 90 * 86400 });
+    if (accessInfo.account && !state.account) response.cookies.set(accessInfo.accountName, "", { ...accessInfo.cookie, maxAge: 0 });
     return response;
   } catch (error) {
     return failure(error);
@@ -87,6 +90,19 @@ export async function POST(request: NextRequest) {
     const accessInfo = access(request, true);
     const body = await payload(request);
     switch (body.action) {
+      case "account.register":
+      case "account.signIn": {
+        const { accountToken, maxAge } = await accountSignIn(accessInfo.player, body);
+        const response = json({ ok: true });
+        response.cookies.set(accessInfo.accountName, accountToken, { ...accessInfo.cookie, maxAge });
+        return response;
+      }
+      case "account.signOut": {
+        endPlayerSession(accessInfo.account);
+        const response = json({ ok: true });
+        response.cookies.set(accessInfo.accountName, "", { ...accessInfo.cookie, maxAge: 0 });
+        return response;
+      }
       case "predict":
         return json(predict(accessInfo.player, body));
       case "refill":
@@ -107,6 +123,8 @@ export async function POST(request: NextRequest) {
         return json(manageAlerts(accessInfo.admin, body));
       case "admin.read":
         return json(readAdmin(accessInfo.admin));
+      case "admin.players":
+        return json(readPlayers(accessInfo.admin, body.query));
       case "admin.save":
         return json(saveAdmin(accessInfo.admin, body));
       case "admin.signIn": {

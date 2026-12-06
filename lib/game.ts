@@ -64,6 +64,14 @@ export interface GameState {
   canRefill: boolean;
   unread: number;
   maintenance: { title: string; endsAt: number } | null;
+  account: { username: string; createdAt: number } | null;
+}
+
+export interface PlayerSummary {
+  username: string;
+  createdAt: number;
+  balance: number;
+  predictions: number;
 }
 
 export type AlertKind = "round" | "wallet" | "withdrawal" | "maintenance" | "newsletter";

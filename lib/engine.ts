@@ -1,9 +1,9 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { GameError, sql, transaction } from "./db";
 import { adminAlerts, adminOwner, cancelSchedule, emit, hasPendingWithdrawal, inbox, maintenance, markRead, removeDevice, requestWithdrawal, resolveWithdrawal, saveDevice, savePreferences, saveSchedule, unread } from "./alerts";
 export { GameError } from "./db";
 import { colors, drawFromHash, isColor, roundProofInput } from "./game";
-import type { AdminState, Color, GameState, Prediction, Result, Round, Rules, Settings, Triplet } from "./game";
+import type { AdminState, Color, GameState, PlayerSummary, Prediction, Result, Round, Rules, Settings, Triplet } from "./game";
 
 type RoundRow = {
   id: number;
@@ -14,11 +14,12 @@ type RoundRow = {
   seed: string;
   result: Color | null;
 };
-type PlayerRow = { balance: number; refill_at: number };
+type PlayerRow = { balance: number; refill_at: number; username: string | null; created_at: number | null };
 type ConfigRow = { data: string; revision: number };
 const sessionMs = 8 * 60 * 60 * 1000;
 const loginWindow = 10 * 60 * 1000;
 const tokenFormat = /^[a-f0-9]{64}$/;
+const playerSessionSeconds = 30 * 86_400;
 
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -94,7 +95,16 @@ function advance(latest: RoundRow | undefined, settings: Settings, now: number):
 }
 
 function lookupPlayer(id: string | undefined) {
-  return id ? sql("SELECT balance, refill_at FROM players WHERE id = ?").get(id) as PlayerRow | undefined : undefined;
+  return id ? sql(`SELECT p.balance, p.refill_at, a.username, a.created_at FROM players p
+    LEFT JOIN player_accounts a ON a.owner = p.id WHERE p.id = ?`).get(id) as PlayerRow | undefined : undefined;
+}
+
+function playerId(cookie: string | undefined) {
+  if (!cookie || !tokenFormat.test(cookie)) return undefined;
+  const key = hash(cookie);
+  const session = sql("SELECT owner FROM player_sessions WHERE id = ? AND expires > ?").get(key, Date.now());
+  if (session) return String(session.owner);
+  return sql("SELECT 1 FROM player_accounts WHERE owner = ?").get(key) ? undefined : key;
 }
 
 function state(id: string, player: PlayerRow, settings: Settings, round: Round | null, now: number): GameState {
@@ -104,6 +114,7 @@ function state(id: string, player: PlayerRow, settings: Settings, round: Round |
     .all(id) as unknown as Prediction[];
   return {
     now, round, predictions, tableName: settings.tableName, balance: player.balance,
+    account: player.username && player.created_at !== null ? { username: player.username, createdAt: player.created_at } : null,
     unread: unread(id), maintenance: maintenance(now),
     canRefill: player.balance < (round?.rules.minStake ?? settings.minStake) && now >= player.refill_at && !hasPendingWithdrawal(id),
     history: past.map((row): Result => ({ ...publicRound(row), result: row.result!, seed: row.seed })),
@@ -111,8 +122,8 @@ function state(id: string, player: PlayerRow, settings: Settings, round: Round |
 }
 
 export function readGame(cookie: string | undefined) {
-  const id = cookie && tokenFormat.test(cookie) ? hash(cookie) : undefined;
   const snapshot = transaction(() => {
+    const id = playerId(cookie);
     const now = Date.now();
     const player = lookupPlayer(id);
     const latest = latestRound();
@@ -125,6 +136,7 @@ export function readGame(cookie: string | undefined) {
   if (snapshot) return { state: snapshot, playerToken: undefined };
 
   return transaction(() => {
+    const id = playerId(cookie);
     const now = Date.now();
     const { settings } = config();
     const round = advance(latestRound(), settings, now);
@@ -132,17 +144,79 @@ export function readGame(cookie: string | undefined) {
     if (id && player) return { state: state(id, player, settings, round, now), playerToken: undefined };
     const playerToken = token();
     const playerId = hash(playerToken);
-    const newPlayer = { balance: settings.startingCredits, refill_at: 0 };
+    const newPlayer = { balance: settings.startingCredits, refill_at: 0, username: null, created_at: null };
     sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(playerId, newPlayer.balance);
     return { state: state(playerId, newPlayer, settings, round, now), playerToken };
   });
 }
 
 function requirePlayer(cookie: string | undefined) {
-  const id = cookie && tokenFormat.test(cookie) ? hash(cookie) : undefined;
+  const id = playerId(cookie);
   const player = lookupPlayer(id);
   if (!id || !player) throw new GameError(401, "Reload the table to start a player session.");
   return { id, player };
+}
+
+function reserveAccountAttempt(username: string) {
+  transaction(() => {
+    const now = Date.now();
+    sql("DELETE FROM player_auth_attempts WHERE attempted_at <= ?").run(now - loginWindow);
+    const attempts = sql(`SELECT count(*) AS total, sum(username = ?) AS matching FROM player_auth_attempts`).get(username)!;
+    if (Number(attempts.total) >= 100 || Number(attempts.matching) >= 8) {
+      throw new GameError(429, "Too many account attempts. Try again in a few minutes.");
+    }
+    sql("INSERT INTO player_auth_attempts VALUES (?, ?)").run(username, now);
+  });
+}
+
+function passwordDigest(password: string, salt: string) {
+  return new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, 64, { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, key) => {
+      if (error) reject(error);
+      else resolve(key);
+    });
+  });
+}
+
+export async function accountSignIn(cookie: string | undefined, body: Record<string, unknown>) {
+  const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+  const { password } = body;
+  const register = body.action === "account.register";
+  if (!/^[a-z0-9_]{3,24}$/.test(username) || typeof password !== "string" || password.length < 12 || password.length > 128) {
+    throw new GameError(400, "Use 3–24 letters, digits, or underscores for your username and at least 12 characters for your password.");
+  }
+  if (register && requirePlayer(cookie).player.username) throw new GameError(409, "Sign out before creating another account.");
+  reserveAccountAttempt(username);
+  const existing = sql("SELECT owner, salt, password_hash FROM player_accounts WHERE username = ?").get(username);
+  if (register && existing) throw new GameError(409, "That username is taken.");
+  const salt = existing ? String(existing.salt) : randomBytes(16).toString("hex");
+  const derived = await passwordDigest(password, salt);
+  if (!register && (!existing || !timingSafeEqual(derived, Buffer.from(String(existing.password_hash), "hex")))) {
+    throw new GameError(401, "The username or password is incorrect.");
+  }
+
+  return transaction(() => {
+    const now = Date.now();
+    let owner = String(existing?.owner ?? "");
+    if (register) {
+      const { id, player } = requirePlayer(cookie);
+      if (player.username) throw new GameError(409, "This browser session already has an account.");
+      const created = sql(`INSERT OR IGNORE INTO player_accounts(owner, username, password_hash, salt, created_at)
+        VALUES (?, ?, ?, ?, ?)`).run(id, username, derived.toString("hex"), salt, now);
+      if (!created.changes) throw new GameError(409, "That username is taken.");
+      owner = id;
+    }
+    const accountToken = token();
+    endPlayerSession(cookie);
+    sql("DELETE FROM player_sessions WHERE expires <= ?").run(now);
+    sql("INSERT INTO player_sessions VALUES (?, ?, ?)").run(hash(accountToken), owner, now + playerSessionSeconds * 1000);
+    sql("DELETE FROM player_auth_attempts WHERE username = ?").run(username);
+    return { accountToken, maxAge: playerSessionSeconds };
+  });
+}
+
+export function endPlayerSession(cookie: string | undefined) {
+  if (cookie && tokenFormat.test(cookie)) sql("DELETE FROM player_sessions WHERE id = ?").run(hash(cookie));
 }
 
 export function predict(cookie: string | undefined, body: Record<string, unknown>) {
@@ -189,7 +263,7 @@ export function refill(cookie: string | undefined) {
     const refill_at = now + 60_000;
     sql("UPDATE players SET balance = ?, refill_at = ? WHERE id = ?").run(balance, refill_at, id);
     emit(`refill:${id}:${now}`, id, "wallet", "Play credits refilled", `Your available balance is ${balance} CR.`, now, false);
-    return state(id, { balance, refill_at }, settings, round, now);
+    return state(id, { ...player, balance, refill_at }, settings, round, now);
   });
 }
 
@@ -322,4 +396,15 @@ export function manageAlerts(cookie: string | undefined, body: Record<string, un
     }
     return adminAlerts();
   }, body.action !== "admin.alerts.read");
+}
+
+export function readPlayers(cookie: string | undefined, query: unknown): PlayerSummary[] {
+  return transaction(() => {
+    requireAdmin(cookie);
+    const search = typeof query === "string" ? query.trim().toLowerCase().slice(0, 24) : "";
+    return sql(`SELECT a.username, a.created_at AS createdAt, p.balance,
+      (SELECT count(*) FROM predictions WHERE player_id = a.owner) AS predictions
+      FROM player_accounts a JOIN players p ON p.id = a.owner
+      WHERE instr(a.username, ?) > 0 ORDER BY a.created_at DESC LIMIT 60`).all(search) as unknown as PlayerSummary[];
+  }, false);
 }

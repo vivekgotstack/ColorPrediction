@@ -32,6 +32,14 @@ function store() {
     CREATE TABLE IF NOT EXISTS players (
       id TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0), refill_at INTEGER NOT NULL DEFAULT 0
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS player_accounts (
+      owner TEXT PRIMARY KEY REFERENCES players(id), username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL, salt TEXT NOT NULL, created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS player_sessions (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES player_accounts(owner), expires INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS player_auth_attempts (username TEXT NOT NULL, attempted_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS predictions (
       player_id TEXT NOT NULL REFERENCES players(id), round_id INTEGER NOT NULL REFERENCES rounds(id),
       color TEXT NOT NULL CHECK(color IN ('red','green','violet')), stake INTEGER NOT NULL CHECK(stake > 0),
