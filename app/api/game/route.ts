@@ -72,10 +72,10 @@ async function payload(request: NextRequest): Promise<Record<string, unknown>> {
   throw new GameError(400, "Request contains invalid JSON.");
 }
 
-export function GET(request: NextRequest) {
+export async function GET(request: NextRequest) {
   try {
     const accessInfo = access(request, false);
-    const { state, playerToken } = readGame(accessInfo.player);
+    const { state, playerToken } = await readGame(accessInfo.player);
     const response = json(state);
     if (playerToken) response.cookies.set(accessInfo.playerName, playerToken, { ...accessInfo.cookie, maxAge: 90 * 86400 });
     if (accessInfo.account && !state.account) response.cookies.set(accessInfo.accountName, "", { ...accessInfo.cookie, maxAge: 0 });
@@ -98,43 +98,43 @@ export async function POST(request: NextRequest) {
         return response;
       }
       case "account.signOut": {
-        endPlayerSession(accessInfo.account);
+        await endPlayerSession(accessInfo.account);
         const response = json({ ok: true });
         response.cookies.set(accessInfo.accountName, "", { ...accessInfo.cookie, maxAge: 0 });
         return response;
       }
       case "predict":
-        return json(predict(accessInfo.player, body));
+        return json(await predict(accessInfo.player, body));
       case "refill":
-        return json(refill(accessInfo.player));
+        return json(await refill(accessInfo.player));
       case "alerts.read":
       case "alerts.seen":
       case "alerts.preferences":
       case "alerts.subscribe":
       case "alerts.unsubscribe":
       case "withdrawal.request":
-        return json(playerAlerts(accessInfo.player, body));
+        return json(await playerAlerts(accessInfo.player, body));
       case "admin.alerts.read":
       case "admin.alerts.schedule":
       case "admin.alerts.cancel":
       case "admin.alerts.subscribe":
       case "admin.alerts.unsubscribe":
       case "admin.withdrawal.resolve":
-        return json(manageAlerts(accessInfo.admin, body));
+        return json(await manageAlerts(accessInfo.admin, body));
       case "admin.read":
-        return json(readAdmin(accessInfo.admin));
+        return json(await readAdmin(accessInfo.admin));
       case "admin.players":
-        return json(readPlayers(accessInfo.admin, body.query));
+        return json(await readPlayers(accessInfo.admin, body.query));
       case "admin.save":
-        return json(saveAdmin(accessInfo.admin, body));
+        return json(await saveAdmin(accessInfo.admin, body));
       case "admin.signIn": {
-        const { adminToken, maxAge, state } = signIn(body.password);
+        const { adminToken, maxAge, state } = await signIn(body.password);
         const response = json(state);
         response.cookies.set(accessInfo.adminName, adminToken, { ...accessInfo.cookie, maxAge });
         return response;
       }
       case "admin.signOut": {
-        signOut(accessInfo.admin);
+        await signOut(accessInfo.admin);
         const response = json({ ok: true });
         response.cookies.set(accessInfo.adminName, "", { ...accessInfo.cookie, maxAge: 0 });
         return response;

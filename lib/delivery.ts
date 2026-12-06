@@ -16,56 +16,56 @@ type Broker = { connection: ChannelModel; channel: ConfirmChannel; queue: string
 
 let broker: Broker | null = null;
 
-function claim(id: number, now: number) {
-  return transaction(() => {
-    const claimed = sql(`UPDATE push_jobs SET leased_until = ? WHERE id = ? AND status = 'pending' AND next_at <= ?
+async function claim(id: number, now: number) {
+  return transaction(async () => {
+    const claimed = await sql(`UPDATE push_jobs SET leased_until = ? WHERE id = ? AND status = 'pending' AND next_at <= ?
       AND coalesce(leased_until, 0) <= ?`).run(now + leaseMs, id, now, now);
     if (!claimed.changes) return null;
-    return sql(`SELECT j.id, j.attempts, d.id AS deviceId, d.owner, d.binding, d.endpoint, d.p256dh, d.auth,
-      a.id AS alertId, a.kind, a.created_at AS createdAt, p.rounds, p.newsletters
+    return await sql(`SELECT j.id, j.attempts, d.id AS "deviceId", d.owner, d.binding, d.endpoint, d.p256dh, d.auth,
+      a.id AS "alertId", a.kind, a.created_at AS "createdAt", p.rounds, p.newsletters
       FROM push_jobs j JOIN alerts a ON j.alert_id = a.id JOIN push_devices d ON j.device_id = d.id
       LEFT JOIN alert_profiles p ON p.owner = d.owner WHERE j.id = ?`).get(id) as Job | undefined;
   });
 }
 
-function finish(job: Job, now: number, status: "sent" | "failed" | "skipped" | "pending") {
+async function finish(job: Job, now: number, status: "sent" | "failed" | "skipped" | "pending") {
   const attempts = job.attempts + 1;
-  sql(`UPDATE push_jobs SET status = ?, attempts = ?, next_at = ?, leased_until = NULL, queued_at = NULL
+  await sql(`UPDATE push_jobs SET status = ?, attempts = ?, next_at = ?, leased_until = NULL, queued_at = NULL
     WHERE id = ? AND leased_until = ?`).run(status, attempts, Date.now() + 15_000 * 4 ** (attempts - 1), job.id, now + leaseMs);
 }
 
-async function deliver(id: number, keys: PushKeys) {
+async async function deliver(id: number, keys: PushKeys) {
   const now = Date.now();
-  const job = claim(id, now);
+  const job = await claim(id, now);
   if (!job) return;
   if ((job.kind === "round" && job.rounds !== 1) || (job.kind === "newsletter" && job.newsletters !== 1)
     || now - job.createdAt > 86_400_000) {
-    finish(job, now, "skipped");
+    await finish(job, now, "skipped");
     return;
   }
   if (job.owner === adminOwner && job.binding !== adminDeviceBinding()) {
-    sql("DELETE FROM push_devices WHERE id = ?").run(job.deviceId);
+    await sql("DELETE FROM push_devices WHERE id = ?").run(job.deviceId);
     return;
   }
   try {
     const content = JSON.stringify({ id: job.alertId, kind: job.kind, admin: job.owner === adminOwner });
     await sendNotification({ endpoint: job.endpoint, keys: { p256dh: job.p256dh, auth: job.auth } }, content,
       { vapidDetails: keys, TTL: job.kind === "round" ? 300 : 3600, timeout: 12_000 });
-    finish(job, now, "sent");
+    await finish(job, now, "sent");
   } catch (error) {
     const status = (error as { statusCode?: number } | undefined)?.statusCode;
     if (status === 404 || status === 410) {
-      sql("DELETE FROM push_devices WHERE id = ?").run(job.deviceId);
+      await sql("DELETE FROM push_devices WHERE id = ?").run(job.deviceId);
     } else {
       const retryable = !status || status === 429 || status >= 500;
-      finish(job, now, retryable && job.attempts < 4 ? "pending" : "failed");
+      await finish(job, now, retryable && job.attempts < 4 ? "pending" : "failed");
     }
   }
 }
 
-function due(useQueue: boolean) {
+async function due(useQueue: boolean) {
   const now = Date.now();
-  return sql(`SELECT id FROM push_jobs WHERE status = 'pending' AND next_at <= ?
+  return await sql(`SELECT id FROM push_jobs WHERE status = 'pending' AND next_at <= ?
     AND coalesce(leased_until, 0) <= ? AND coalesce(queued_at, 0) <= ?
     ORDER BY next_at, id LIMIT ?`).all(now, now, useQueue ? now - queueLeaseMs : now, jobBatch)
     .map((row) => Number(row.id));
@@ -123,7 +123,7 @@ async function publish(ids: number[], url: string, keys: PushKeys) {
     for (const id of ids) channel.sendToQueue(queue, Buffer.from(String(id)), { persistent: true, messageId: String(id) });
     await channel.waitForConfirms();
     const now = Date.now();
-    for (const id of ids) sql("UPDATE push_jobs SET queued_at = ? WHERE id = ? AND status = 'pending' AND next_at <= ?").run(now, id, now);
+    for (const id of ids) await sql("UPDATE push_jobs SET queued_at = ? WHERE id = ? AND status = 'pending' AND next_at <= ?").run(now, id, now);
   } catch (error) {
     await connection.close().catch(() => undefined);
     throw error;
@@ -139,8 +139,8 @@ export function startDelivery() {
 
   async function tick() {
     try {
-      processSchedules();
-      settleExpiredRound();
+      await processSchedules();
+      await settleExpiredRound();
     } catch {
       console.error("Chroma could not process notification schedules; processing will retry.");
     }
@@ -152,14 +152,14 @@ export function startDelivery() {
       const url = process.env.RABBITMQ_URL;
       if (url) {
         if (Date.now() < retryBrokerAt) return;
-        try { await publish(due(true), url, keys); }
+        try { await publish(await due(true), url, keys); }
         catch {
           retryBrokerAt = Date.now() + 15_000;
           console.error("Chroma could not connect to or publish through RabbitMQ; queued notifications will retry.");
         }
       } else {
-        const ids = due(false).slice(0, 4);
-        await Promise.allSettled(ids.map((id) => deliver(id, keys)));
+        const ids = (await due(false)).slice(0, 4);
+        await Promise.allSettled(ids.map((id) => await deliver(id, keys)));
       }
     } catch {
       console.error("Chroma could not process pending deliveries; processing will retry.");

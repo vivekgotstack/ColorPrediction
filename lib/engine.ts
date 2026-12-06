@@ -25,13 +25,13 @@ const playerSessionSeconds = 30 * 86_400;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("hex");
 
-function config() {
-  const row = sql("SELECT data, revision FROM config WHERE id = 1").get() as ConfigRow;
+async function config() {
+  const row = await sql("SELECT data, revision FROM config WHERE id = 1").get() as ConfigRow;
   return { settings: JSON.parse(row.data) as Settings, revision: row.revision };
 }
 
-function latestRound() {
-  return sql("SELECT * FROM rounds ORDER BY id DESC LIMIT 1").get() as RoundRow | undefined;
+async function latestRound() {
+  return await sql("SELECT * FROM rounds ORDER BY id DESC LIMIT 1").get() as RoundRow | undefined;
 }
 
 function publicRound(row: RoundRow): Round {
@@ -44,7 +44,7 @@ function publicRound(row: RoundRow): Round {
   };
 }
 
-function settle(row: RoundRow) {
+async function settle(row: RoundRow) {
   const round = publicRound(row);
   const input = roundProofInput(round, row.seed);
   let result: Color | null = null;
@@ -52,33 +52,33 @@ function settle(row: RoundRow) {
     result = drawFromHash(hash(`draw:${input}:${attempt}`), round.rules.weights);
   }
   const payout = round.rules.payouts[colors.indexOf(result)];
-  sql(`UPDATE predictions SET reward = CASE WHEN color = ? THEN stake * ? / 10 ELSE 0 END
+  await sql(`UPDATE predictions SET reward = CASE WHEN color = ? THEN stake * ? / 10 ELSE 0 END
        WHERE round_id = ?`).run(result, payout, round.id);
-  sql(`UPDATE players SET balance = balance + (
+  await sql(`UPDATE players SET balance = balance + (
          SELECT reward FROM predictions WHERE player_id = players.id AND round_id = ?
        ) WHERE id IN (SELECT player_id FROM predictions WHERE round_id = ? AND reward > 0)`)
     .run(round.id, round.id);
-  sql("UPDATE rounds SET result = ? WHERE id = ?").run(result, round.id);
+  await sql("UPDATE rounds SET result = ? WHERE id = ?").run(result, round.id);
   const now = Date.now();
-  for (const entry of sql("SELECT player_id, reward FROM predictions WHERE round_id = ?").all(round.id)) {
-    emit(`round:${round.id}:${entry.player_id}`, String(entry.player_id), "round", `Round #${round.id} settled`,
+  for (const entry of await sql("SELECT player_id, reward FROM predictions WHERE round_id = ?").all(round.id)) {
+    await emit(`round:${round.id}:${entry.player_id}`, String(entry.player_id), "round", `Round #${round.id} settled`,
       entry.reward ? `${result} won. Your payout was ${entry.reward} CR.` : `${result} won this round.`, now);
   }
 }
 
-export function settleExpiredRound() {
-  const latest = latestRound();
+export async function settleExpiredRound() {
+  const latest = await latestRound();
   if (latest?.result !== null || latest.closes_at > Date.now()) return;
-  transaction(() => {
-    const current = latestRound();
-    if (current?.result === null && current.closes_at <= Date.now()) settle(current);
+  await transaction(async () => {
+    const current = await latestRound();
+    if (current?.result === null && current.closes_at <= Date.now()) await settle(current);
   });
 }
 
-function advance(latest: RoundRow | undefined, settings: Settings, now: number): Round | null {
+async function advance(latest: RoundRow | undefined, settings: Settings, now: number): Promise<Round | null> {
   if (latest?.result === null && latest.closes_at > now) return publicRound(latest);
-  if (latest?.result === null) settle(latest);
-  if (settings.paused || maintenance(now)) return null;
+  if (latest?.result === null) await settle(latest);
+  if (settings.paused || await maintenance(now)) return null;
 
   const { weights, payouts, minStake, maxStake } = settings;
   const round = {
@@ -89,83 +89,83 @@ function advance(latest: RoundRow | undefined, settings: Settings, now: number):
   };
   const seed = token();
   const commitment = hash(roundProofInput(round, seed));
-  sql(`INSERT INTO rounds (id, opens_at, closes_at, seed, commitment, rules)
+  await sql(`INSERT INTO rounds (id, opens_at, closes_at, seed, commitment, rules)
        VALUES (?, ?, ?, ?, ?, ?)`).run(round.id, round.opensAt, round.closesAt, seed, commitment, JSON.stringify(round.rules));
   return { ...round, commitment };
 }
 
-function lookupPlayer(id: string | undefined) {
-  return id ? sql(`SELECT p.balance, p.refill_at, a.username, a.created_at FROM players p
+async function lookupPlayer(id: string | undefined) {
+  return id ? await sql(`SELECT p.balance, p.refill_at, a.username, a.created_at FROM players p
     LEFT JOIN player_accounts a ON a.owner = p.id WHERE p.id = ?`).get(id) as PlayerRow | undefined : undefined;
 }
 
-function playerId(cookie: string | undefined) {
+async function playerId(cookie: string | undefined) {
   if (!cookie || !tokenFormat.test(cookie)) return undefined;
   const key = hash(cookie);
-  const session = sql("SELECT owner FROM player_sessions WHERE id = ? AND expires > ?").get(key, Date.now());
+  const session = await sql("SELECT owner FROM player_sessions WHERE id = ? AND expires > ?").get(key, Date.now());
   if (session) return String(session.owner);
-  return sql("SELECT 1 FROM player_accounts WHERE owner = ?").get(key) ? undefined : key;
+  return await sql("SELECT 1 FROM player_accounts WHERE owner = ?").get(key) ? undefined : key;
 }
 
-function state(id: string, player: PlayerRow, settings: Settings, round: Round | null, now: number): GameState {
-  const past = sql("SELECT * FROM rounds WHERE result IS NOT NULL ORDER BY id DESC LIMIT 12").all() as RoundRow[];
-  const predictions = sql(`SELECT p.round_id AS roundId, p.color, p.stake, p.reward, r.result
+async function state(id: string, player: PlayerRow, settings: Settings, round: Round | null, now: number): Promise<GameState> {
+  const past = await sql("SELECT * FROM rounds WHERE result IS NOT NULL ORDER BY id DESC LIMIT 12").all() as RoundRow[];
+  const predictions = await sql(`SELECT p.round_id AS "roundId", p.color, p.stake, p.reward, r.result
     FROM predictions p JOIN rounds r ON p.round_id = r.id WHERE p.player_id = ? ORDER BY p.round_id DESC LIMIT 12`)
     .all(id) as unknown as Prediction[];
   return {
     now, round, predictions, tableName: settings.tableName, balance: player.balance,
     account: player.username && player.created_at !== null ? { username: player.username, createdAt: player.created_at } : null,
-    unread: unread(id), maintenance: maintenance(now),
-    canRefill: player.balance < (round?.rules.minStake ?? settings.minStake) && now >= player.refill_at && !hasPendingWithdrawal(id),
+    unread: await unread(id), maintenance: await maintenance(now),
+    canRefill: player.balance < (round?.rules.minStake ?? settings.minStake) && now >= player.refill_at && !(await hasPendingWithdrawal(id)),
     history: past.map((row): Result => ({ ...publicRound(row), result: row.result!, seed: row.seed })),
   };
 }
 
-export function readGame(cookie: string | undefined) {
-  const snapshot = transaction(() => {
-    const id = playerId(cookie);
+export async function readGame(cookie: string | undefined) {
+  const snapshot = await transaction(async () => {
+    const id = await playerId(cookie);
     const now = Date.now();
-    const player = lookupPlayer(id);
-    const latest = latestRound();
-    const { settings } = config();
+    const player = await lookupPlayer(id);
+    const latest = await latestRound();
+    const { settings } = await config();
     if (!id || !player) return null;
-    if (latest?.result === null && latest.closes_at > now) return state(id, player, settings, publicRound(latest), now);
-    if ((settings.paused || maintenance(now)) && latest?.result !== null) return state(id, player, settings, null, now);
+    if (latest?.result === null && latest.closes_at > now) return await state(id, player, settings, publicRound(latest), now);
+    if ((settings.paused || await maintenance(now)) && latest?.result !== null) return await state(id, player, settings, null, now);
     return null;
   }, false);
   if (snapshot) return { state: snapshot, playerToken: undefined };
 
-  return transaction(() => {
-    const id = playerId(cookie);
+  return transaction(async () => {
+    const id = await playerId(cookie);
     const now = Date.now();
-    const { settings } = config();
-    const round = advance(latestRound(), settings, now);
-    const player = lookupPlayer(id);
-    if (id && player) return { state: state(id, player, settings, round, now), playerToken: undefined };
+    const { settings } = await config();
+    const round = await advance(await latestRound(), settings, now);
+    const player = await lookupPlayer(id);
+    if (id && player) return { state: await state(id, player, settings, round, now), playerToken: undefined };
     const playerToken = token();
     const newPlayerId = hash(playerToken);
     const newPlayer = { balance: settings.startingCredits, refill_at: 0, username: null, created_at: null };
-    sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(newPlayerId, newPlayer.balance);
-    return { state: state(newPlayerId, newPlayer, settings, round, now), playerToken };
+    await sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(newPlayerId, newPlayer.balance);
+    return { state: await state(newPlayerId, newPlayer, settings, round, now), playerToken };
   });
 }
 
-function requirePlayer(cookie: string | undefined) {
-  const id = playerId(cookie);
-  const player = lookupPlayer(id);
+async function requirePlayer(cookie: string | undefined) {
+  const id = await playerId(cookie);
+  const player = await lookupPlayer(id);
   if (!id || !player) throw new GameError(401, "Reload the table to start a player session.");
   return { id, player };
 }
 
-function reserveAccountAttempt(username: string) {
-  transaction(() => {
+async function reserveAccountAttempt(username: string) {
+  await transaction(async () => {
     const now = Date.now();
-    sql("DELETE FROM player_auth_attempts WHERE attempted_at <= ?").run(now - loginWindow);
-    const attempts = sql(`SELECT count(*) AS total, sum(username = ?) AS matching FROM player_auth_attempts`).get(username)!;
+    await sql("DELETE FROM player_auth_attempts WHERE attempted_at <= ?").run(now - loginWindow);
+    const attempts = (await sql(`SELECT count(*) AS total, sum(CASE WHEN username = ? THEN 1 ELSE 0 END) AS matching FROM player_auth_attempts`).get(username))!;
     if (Number(attempts.total) >= 100 || Number(attempts.matching) >= 8) {
       throw new GameError(429, "Too many account attempts. Try again in a few minutes.");
     }
-    sql("INSERT INTO player_auth_attempts VALUES (?, ?)").run(username, now);
+    await sql("INSERT INTO player_auth_attempts VALUES (?, ?)").run(username, now);
   });
 }
 
@@ -178,16 +178,16 @@ function passwordDigest(password: string, salt: string) {
   });
 }
 
-export async function accountSignIn(cookie: string | undefined, body: Record<string, unknown>) {
+export async async function accountSignIn(cookie: string | undefined, body: Record<string, unknown>) {
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
   const { password } = body;
   const register = body.action === "account.register";
   if (!/^[a-z0-9_]{3,24}$/.test(username) || typeof password !== "string" || password.length < 12 || password.length > 128) {
     throw new GameError(400, "Use 3–24 letters, digits, or underscores for your username and at least 12 characters for your password.");
   }
-  if (register && requirePlayer(cookie).player.username) throw new GameError(409, "Sign out before creating another account.");
-  reserveAccountAttempt(username);
-  const existing = sql("SELECT owner, salt, password_hash FROM player_accounts WHERE username = ?").get(username);
+  if (register && (await requirePlayer(cookie)).player.username) throw new GameError(409, "Sign out before creating another account.");
+  await reserveAccountAttempt(username);
+  const existing = await sql("SELECT owner, salt, password_hash FROM player_accounts WHERE username = ?").get(username);
   if (register && existing) throw new GameError(409, "That username is taken.");
   const salt = existing ? String(existing.salt) : randomBytes(16).toString("hex");
   const derived = await passwordDigest(password, salt);
@@ -195,75 +195,75 @@ export async function accountSignIn(cookie: string | undefined, body: Record<str
     throw new GameError(401, "The username or password is incorrect.");
   }
 
-  return transaction(() => {
+  return transaction(async () => {
     const now = Date.now();
     let owner = String(existing?.owner ?? "");
     if (register) {
-      const { id, player } = requirePlayer(cookie);
+      const { id, player } = await requirePlayer(cookie);
       if (player.username) throw new GameError(409, "This browser session already has an account.");
-      const created = sql(`INSERT OR IGNORE INTO player_accounts(owner, username, password_hash, salt, created_at)
-        VALUES (?, ?, ?, ?, ?)`).run(id, username, derived.toString("hex"), salt, now);
+      const created = await sql(`INSERT INTO player_accounts(owner, username, password_hash, salt, created_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).run(id, username, derived.toString("hex"), salt, now);
       if (!created.changes) throw new GameError(409, "That username is taken.");
       owner = id;
     }
     const accountToken = token();
-    endPlayerSession(cookie);
-    sql("DELETE FROM player_sessions WHERE expires <= ?").run(now);
-    sql("INSERT INTO player_sessions VALUES (?, ?, ?)").run(hash(accountToken), owner, now + playerSessionSeconds * 1000);
-    sql("DELETE FROM player_auth_attempts WHERE username = ?").run(username);
+    await endPlayerSession(cookie);
+    await sql("DELETE FROM player_sessions WHERE expires <= ?").run(now);
+    await sql("INSERT INTO player_sessions VALUES (?, ?, ?)").run(hash(accountToken), owner, now + playerSessionSeconds * 1000);
+    await sql("DELETE FROM player_auth_attempts WHERE username = ?").run(username);
     return { accountToken, maxAge: playerSessionSeconds };
   });
 }
 
-export function endPlayerSession(cookie: string | undefined) {
-  if (cookie && tokenFormat.test(cookie)) sql("DELETE FROM player_sessions WHERE id = ?").run(hash(cookie));
+export async function endPlayerSession(cookie: string | undefined) {
+  if (cookie && tokenFormat.test(cookie)) await sql("DELETE FROM player_sessions WHERE id = ?").run(hash(cookie));
 }
 
-export function predict(cookie: string | undefined, body: Record<string, unknown>) {
+export async function predict(cookie: string | undefined, body: Record<string, unknown>) {
   const { color, stake, roundId } = body;
   if (!isColor(color) || !integer(stake, 1, 10_000) || !integer(roundId, 1, Number.MAX_SAFE_INTEGER)) {
     throw new GameError(400, "Choose a color and enter a valid stake.");
   }
-  return transaction(() => {
+  return transaction(async () => {
     const now = Date.now();
-    const { id, player } = requirePlayer(cookie);
-    const existing = sql("SELECT color, stake FROM predictions WHERE player_id = ? AND round_id = ?").get(id, roundId);
-    const latest = latestRound();
-    const { settings } = config();
+    const { id, player } = await requirePlayer(cookie);
+    const existing = await sql("SELECT color, stake FROM predictions WHERE player_id = ? AND round_id = ?").get(id, roundId);
+    const latest = await latestRound();
+    const { settings } = await config();
     if (existing) {
       if (existing.color !== color || existing.stake !== stake) throw new GameError(409, "Your prediction for this round is already locked.");
-      const round = advance(latest, settings, now);
-      return state(id, lookupPlayer(id)!, settings, round, now);
+      const round = await advance(latest, settings, now);
+      return await state(id, (await lookupPlayer(id))!, settings, round, now);
     }
     if (latest?.id !== roundId || latest.result !== null || latest.closes_at <= now) {
       throw new GameError(409, "That round has closed. Choose a color for the next round.");
     }
-    if (maintenance(now)) throw new GameError(409, "Predictions are paused for maintenance.");
+    if (await maintenance(now)) throw new GameError(409, "Predictions are paused for maintenance.");
     const round = publicRound(latest);
     if (stake < round.rules.minStake || stake > round.rules.maxStake) throw new GameError(400, "That stake is outside the round limits.");
     if (stake > player.balance) throw new GameError(409, "You need more play credits for that stake.");
-    sql("INSERT INTO predictions (player_id, round_id, color, stake) VALUES (?, ?, ?, ?)").run(id, roundId, color, stake);
-    sql("UPDATE players SET balance = balance - ? WHERE id = ?").run(stake, id);
-    emit(`predict:${roundId}:${id}`, id, "round", "Prediction locked", `You staked ${stake} CR on ${color} in round #${roundId}.`, now, false);
-    return state(id, { ...player, balance: player.balance - stake }, settings, round, now);
+    await sql("INSERT INTO predictions (player_id, round_id, color, stake) VALUES (?, ?, ?, ?)").run(id, roundId, color, stake);
+    await sql("UPDATE players SET balance = balance - ? WHERE id = ?").run(stake, id);
+    await emit(`predict:${roundId}:${id}`, id, "round", "Prediction locked", `You staked ${stake} CR on ${color} in round #${roundId}.`, now, false);
+    return await state(id, { ...player, balance: player.balance - stake }, settings, round, now);
   });
 }
 
-export function refill(cookie: string | undefined) {
-  return transaction(() => {
+export async function refill(cookie: string | undefined) {
+  return transaction(async () => {
     const now = Date.now();
-    const { id } = requirePlayer(cookie);
-    const { settings } = config();
-    const round = advance(latestRound(), settings, now);
-    const player = lookupPlayer(id)!;
-    if (player.balance >= (round?.rules.minStake ?? settings.minStake) || now < player.refill_at || hasPendingWithdrawal(id)) {
+    const { id } = await requirePlayer(cookie);
+    const { settings } = await config();
+    const round = await advance(await latestRound(), settings, now);
+    const player = (await lookupPlayer(id))!;
+    if (player.balance >= (round?.rules.minStake ?? settings.minStake) || now < player.refill_at || await hasPendingWithdrawal(id)) {
       throw new GameError(409, "Refills are available when your balance is below the minimum stake.");
     }
     const balance = Math.max(settings.startingCredits, round?.rules.minStake ?? settings.minStake);
     const refill_at = now + 60_000;
-    sql("UPDATE players SET balance = ?, refill_at = ? WHERE id = ?").run(balance, refill_at, id);
-    emit(`refill:${id}:${now}`, id, "wallet", "Play credits refilled", `Your available balance is ${balance} CR.`, now, false);
-    return state(id, { ...player, balance, refill_at }, settings, round, now);
+    await sql("UPDATE players SET balance = ?, refill_at = ? WHERE id = ?").run(balance, refill_at, id);
+    await emit(`refill:${id}:${now}`, id, "wallet", "Play credits refilled", `Your available balance is ${balance} CR.`, now, false);
+    return await state(id, { ...player, balance, refill_at }, settings, round, now);
   });
 }
 
@@ -296,115 +296,115 @@ function adminId(cookie: string, password: string) {
   return createHmac("sha256", password).update(`chroma-admin:${cookie}`).digest("hex");
 }
 
-function requireAdmin(cookie: string | undefined) {
+async function requireAdmin(cookie: string | undefined) {
   const password = adminPassword();
   if (!password) throw new GameError(503, "Set ADMIN_PASSWORD in .env.local to enable the control room.");
   if (!cookie || !tokenFormat.test(cookie)) throw new GameError(401, "Enter the admin password to continue.");
   const id = adminId(cookie, password);
-  if (!sql("SELECT 1 FROM admin_sessions WHERE id = ? AND expires > ?").get(id, Date.now())) {
+  if (!(await sql("SELECT 1 FROM admin_sessions WHERE id = ? AND expires > ?").get(id, Date.now()))) {
     throw new GameError(401, "Enter the admin password to continue.");
   }
   return id;
 }
 
-function adminState(): AdminState {
-  const changes = sql("SELECT revision, at FROM config_changes ORDER BY revision DESC LIMIT 5").all() as AdminState["changes"];
+async function adminState(): Promise<AdminState> {
+  const changes = await sql("SELECT revision, at FROM config_changes ORDER BY revision DESC LIMIT 5").all() as AdminState["changes"];
   return { ...config(), changes };
 }
 
-export function signIn(password: unknown) {
+export async function signIn(password: unknown) {
   const expected = adminPassword();
   if (!expected) throw new GameError(503, "Set ADMIN_PASSWORD in .env.local to enable the control room.");
-  const result = transaction(() => {
+  const result = await transaction(async () => {
     const now = Date.now();
-    sql("DELETE FROM login_failures WHERE attempted_at <= ?").run(now - loginWindow);
-    const failures = sql("SELECT count(*) AS count FROM login_failures").get()!.count as number;
+    await sql("DELETE FROM login_failures WHERE attempted_at <= ?").run(now - loginWindow);
+    const failures = (await sql("SELECT count(*) AS count FROM login_failures").get())!.count as number;
     if (failures >= 12) return new GameError(429, "Too many login attempts. Try again in a few minutes.");
     if (typeof password !== "string" || password.length > 256
       || !timingSafeEqual(Buffer.from(hash(password), "hex"), Buffer.from(hash(expected), "hex"))) {
-      sql("INSERT INTO login_failures VALUES (?)").run(now);
+      await sql("INSERT INTO login_failures VALUES (?)").run(now);
       return new GameError(401, "That admin password is incorrect.");
     }
-    sql("DELETE FROM login_failures").run();
-    sql("DELETE FROM admin_sessions WHERE expires <= ?").run(now);
+    await sql("DELETE FROM login_failures").run();
+    await sql("DELETE FROM admin_sessions WHERE expires <= ?").run(now);
     const adminToken = token();
-    sql("INSERT INTO admin_sessions (id, expires) VALUES (?, ?)").run(adminId(adminToken, expected), now + sessionMs);
-    return { adminToken, maxAge: sessionMs / 1000, state: adminState() };
+    await sql("INSERT INTO admin_sessions (id, expires) VALUES (?, ?)").run(adminId(adminToken, expected), now + sessionMs);
+    return { adminToken, maxAge: sessionMs / 1000, state: await adminState() };
   });
   if (result instanceof GameError) throw result;
   return result;
 }
 
-export function readAdmin(cookie: string | undefined) {
-  return transaction(() => {
-    requireAdmin(cookie);
-    return adminState();
+export async function readAdmin(cookie: string | undefined) {
+  return transaction(async () => {
+    await requireAdmin(cookie);
+    return await adminState();
   }, false);
 }
 
-export function saveAdmin(cookie: string | undefined, body: Record<string, unknown>) {
-  return transaction(() => {
-    requireAdmin(cookie);
+export async function saveAdmin(cookie: string | undefined, body: Record<string, unknown>) {
+  return transaction(async () => {
+    await requireAdmin(cookie);
     const settings = validateSettings(body.settings);
-    const { revision, settings: previous } = config();
+    const { revision, settings: previous } = await config();
     if (body.revision !== revision) throw new GameError(409, "Settings changed in another session. Reopen the control room to refresh them.");
     const next = revision + 1;
-    sql("UPDATE config SET data = ?, revision = ? WHERE id = 1").run(JSON.stringify(settings), next);
+    await sql("UPDATE config SET data = ?, revision = ? WHERE id = 1").run(JSON.stringify(settings), next);
     const now = Date.now();
-    sql("INSERT INTO config_changes (revision, at) VALUES (?, ?)").run(next, now);
+    await sql("INSERT INTO config_changes (revision, at) VALUES (?, ?)").run(next, now);
     if (previous.paused !== settings.paused) {
-      emit(`table:${next}`, null, "maintenance", settings.paused ? "Table pause scheduled" : "Table pause lifted",
+      await emit(`table:${next}`, null, "maintenance", settings.paused ? "Table pause scheduled" : "Table pause lifted",
         settings.paused ? "New rounds will pause after the current draw." : "Rounds can open outside scheduled maintenance.", now);
     }
-    return adminState();
+    return await adminState();
   });
 }
 
-export function signOut(cookie: string | undefined) {
+export async function signOut(cookie: string | undefined) {
   const password = adminPassword();
   if (password && cookie && tokenFormat.test(cookie)) {
-    sql("DELETE FROM admin_sessions WHERE id = ?").run(adminId(cookie, password));
+    await sql("DELETE FROM admin_sessions WHERE id = ?").run(adminId(cookie, password));
   }
 }
 
-export function playerAlerts(cookie: string | undefined, body: Record<string, unknown>) {
-  return transaction(() => {
-    const { id } = requirePlayer(cookie);
+export async function playerAlerts(cookie: string | undefined, body: Record<string, unknown>) {
+  return transaction(async () => {
+    const { id } = await requirePlayer(cookie);
     switch (body.action) {
-      case "alerts.read": return inbox(id);
-      case "alerts.seen": return markRead(id, body.latest);
-      case "alerts.preferences": return savePreferences(id, body);
-      case "alerts.subscribe": return saveDevice(id, body.subscription);
-      case "alerts.unsubscribe": return removeDevice(id, body.endpoint);
-      case "withdrawal.request": return requestWithdrawal(id, body);
+      case "alerts.read": return await inbox(id);
+      case "alerts.seen": return await markRead(id, body.latest);
+      case "alerts.preferences": return await savePreferences(id, body);
+      case "alerts.subscribe": return await saveDevice(id, body.subscription);
+      case "alerts.unsubscribe": return await removeDevice(id, body.endpoint);
+      case "withdrawal.request": return await requestWithdrawal(id, body);
       default: throw new GameError(400, "Unknown notification action.");
     }
   }, body.action !== "alerts.read");
 }
 
-export function manageAlerts(cookie: string | undefined, body: Record<string, unknown>) {
-  return transaction(() => {
-    requireAdmin(cookie);
+export async function manageAlerts(cookie: string | undefined, body: Record<string, unknown>) {
+  return transaction(async () => {
+    await requireAdmin(cookie);
     switch (body.action) {
-      case "admin.alerts.read": return adminAlerts();
-      case "admin.alerts.schedule": saveSchedule(body); break;
-      case "admin.alerts.cancel": cancelSchedule(body.id); break;
-      case "admin.withdrawal.resolve": resolveWithdrawal(body); break;
-      case "admin.alerts.subscribe": return saveDevice(adminOwner, body.subscription);
-      case "admin.alerts.unsubscribe": return removeDevice(adminOwner, body.endpoint);
+      case "admin.alerts.read": return await adminAlerts();
+      case "admin.alerts.schedule": await saveSchedule(body); break;
+      case "admin.alerts.cancel": await cancelSchedule(body.id); break;
+      case "admin.withdrawal.resolve": await resolveWithdrawal(body); break;
+      case "admin.alerts.subscribe": return await saveDevice(adminOwner, body.subscription);
+      case "admin.alerts.unsubscribe": return await removeDevice(adminOwner, body.endpoint);
       default: throw new GameError(400, "Unknown admin notification action.");
     }
-    return adminAlerts();
+    return await adminAlerts();
   }, body.action !== "admin.alerts.read");
 }
 
-export function readPlayers(cookie: string | undefined, query: unknown): PlayerSummary[] {
-  return transaction(() => {
-    requireAdmin(cookie);
+export async function readPlayers(cookie: string | undefined, query: unknown): Promise<PlayerSummary[]> {
+  return transaction(async () => {
+    await requireAdmin(cookie);
     const search = typeof query === "string" ? query.trim().toLowerCase().slice(0, 24) : "";
-    return sql(`SELECT a.username, a.created_at AS createdAt, p.balance,
+    return await sql(`SELECT a.username, a.created_at AS "createdAt", p.balance,
       (SELECT count(*) FROM predictions WHERE player_id = a.owner) AS predictions
       FROM player_accounts a JOIN players p ON p.id = a.owner
-      WHERE instr(a.username, ?) > 0 ORDER BY a.created_at DESC LIMIT 60`).all(search) as unknown as PlayerSummary[];
+      WHERE a.username LIKE ? ESCAPE '!' ORDER BY a.created_at DESC LIMIT 60`).all(`%${search.replace(/[!_%]/g, (char) => `!${char}`)}%`) as unknown as PlayerSummary[];
   }, false);
 }
