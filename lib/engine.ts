@@ -133,20 +133,22 @@ export async function readGame(cookie: string | undefined) {
     if ((settings.paused || await maintenance(now)) && latest?.result !== null) return await state(id, player, settings, null, now);
     return null;
   }, false);
-  if (snapshot) return { state: snapshot, playerToken: undefined };
+  if (snapshot) return { state: snapshot, playerToken: undefined, schedule: false };
 
   return transaction(async () => {
     const id = await playerId(cookie);
     const now = Date.now();
     const { settings } = await config();
-    const round = await advance(await latestRound(), settings, now);
+    const latest = await latestRound();
+    const schedule = latest?.result === null && latest.closes_at <= now;
+    const round = await advance(latest, settings, now);
     const player = await lookupPlayer(id);
-    if (id && player) return { state: await state(id, player, settings, round, now), playerToken: undefined };
+    if (id && player) return { state: await state(id, player, settings, round, now), playerToken: undefined, schedule };
     const playerToken = token();
     const newPlayerId = hash(playerToken);
     const newPlayer = { balance: settings.startingCredits, refill_at: 0, username: null, created_at: null };
     await sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(newPlayerId, newPlayer.balance);
-    return { state: await state(newPlayerId, newPlayer, settings, round, now), playerToken };
+    return { state: await state(newPlayerId, newPlayer, settings, round, now), playerToken, schedule };
   });
 }
 

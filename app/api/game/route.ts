@@ -1,5 +1,6 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
 import { accountSignIn, endPlayerSession, GameError, manageAlerts, playerAlerts, predict, readAdmin, readGame, readPlayers, refill, saveAdmin, signIn, signOut } from "../../../lib/engine";
+import { scheduleDelivery } from "../../../lib/workflow";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +34,11 @@ function access(request: NextRequest, write: boolean) {
   };
 }
 
-function json(data: unknown, status = 200) {
+function json(data: unknown, status = 200, schedule = false) {
+  if (schedule && process.env.VERCEL) after(async () => {
+    try { await scheduleDelivery(); }
+    catch { console.error("Chroma could not start scheduled delivery."); }
+  });
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -75,8 +80,8 @@ async function payload(request: NextRequest): Promise<Record<string, unknown>> {
 export async function GET(request: NextRequest) {
   try {
     const accessInfo = access(request, false);
-    const { state, playerToken } = await readGame(accessInfo.player);
-    const response = json(state);
+    const { state, playerToken, schedule } = await readGame(accessInfo.player);
+    const response = json(state, 200, schedule);
     if (playerToken) response.cookies.set(accessInfo.playerName, playerToken, { ...accessInfo.cookie, maxAge: 90 * 86400 });
     if (accessInfo.account && !state.account) response.cookies.set(accessInfo.accountName, "", { ...accessInfo.cookie, maxAge: 0 });
     return response;
@@ -104,29 +109,30 @@ export async function POST(request: NextRequest) {
         return response;
       }
       case "predict":
-        return json(await predict(accessInfo.player, body));
+        return json(await predict(accessInfo.player, body), 200, true);
       case "refill":
-        return json(await refill(accessInfo.player));
+        return json(await refill(accessInfo.player), 200, true);
       case "alerts.read":
       case "alerts.seen":
       case "alerts.preferences":
       case "alerts.subscribe":
       case "alerts.unsubscribe":
       case "withdrawal.request":
-        return json(await playerAlerts(accessInfo.player, body));
+        return json(await playerAlerts(accessInfo.player, body), 200, body.action === "withdrawal.request");
       case "admin.alerts.read":
       case "admin.alerts.schedule":
       case "admin.alerts.cancel":
       case "admin.alerts.subscribe":
       case "admin.alerts.unsubscribe":
       case "admin.withdrawal.resolve":
-        return json(await manageAlerts(accessInfo.admin, body));
+        return json(await manageAlerts(accessInfo.admin, body), 200,
+          body.action === "admin.alerts.schedule" || body.action === "admin.alerts.cancel" || body.action === "admin.withdrawal.resolve");
       case "admin.read":
         return json(await readAdmin(accessInfo.admin));
       case "admin.players":
         return json(await readPlayers(accessInfo.admin, body.query));
       case "admin.save":
-        return json(await saveAdmin(accessInfo.admin, body));
+        return json(await saveAdmin(accessInfo.admin, body), 200, true);
       case "admin.signIn": {
         const { adminToken, maxAge, state } = await signIn(body.password);
         const response = json(state);
