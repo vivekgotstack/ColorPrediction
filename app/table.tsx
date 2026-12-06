@@ -41,11 +41,15 @@ function Sigil() {
 function Modal({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} onClose={onDismiss} onClick={(event) => {
-    if (event.target === event.currentTarget) event.currentTarget.close();
+  function dismiss() {
+    dialog.current?.close();
+    onDismiss();
+  }
+  return <dialog ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => {
+    if (event.target === event.currentTarget) dismiss();
   }} aria-labelledby="dialog-title">
     <div className="dialog-inner">
-      <div className="dialog-heading"><h2 id="dialog-title">{title}</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={() => dialog.current?.close()}><X size={19} /></button></div>
+      <div className="dialog-heading"><h2 id="dialog-title">{title}</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={dismiss}><X size={19} /></button></div>
       {children}
     </div>
   </dialog>;
