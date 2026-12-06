@@ -519,14 +519,14 @@ export default function Table() {
         </button>
         <button type="button" className="wallet" disabled={!game} onClick={() => setModal("wallet")} aria-label={`Wallet, ${game ? credits.format(game.balance) : 0} play credits`}><Coins size={18} /><strong>{game ? credits.format(game.balance) : "—"}</strong><span>CR</span></button>
       </div>
-      {game?.maintenance && <div className="maintenance-banner" role="status"><CalendarClock size={18} /><div><strong>{game.maintenance.title}</strong>
-        <span>{round ? "Open predictions will settle as scheduled. " : "The table is paused. "}Maintenance ends at {timeFormat.format(game.maintenance.endsAt)}.</span></div></div>}
     </div></header>
     <main className="main-shell">
       <div className="page-intro">
         <h1>{title}</h1>
         <div className="credit-tag"><Coins size={15} /> Play credits only</div>
       </div>
+      {game?.maintenance && <div className="maintenance-banner" role="status"><CalendarClock size={18} /><div><strong>{game.maintenance.title}</strong>
+        <span>{round ? "Open predictions will settle as scheduled. " : "The table is paused. "}Maintenance ends at {timeFormat.format(game.maintenance.endsAt)}.</span></div></div>}
       <div className="table-grid">
         <RoundCard round={round} remaining={remaining} history={game?.history ?? []} ready={!!game} onProof={setModal} />
         <BetCard key={`${round?.id ?? "waiting"}:${game?.account?.username ?? "guest"}`} game={game} remaining={remaining} busy={busy} offline={offline}

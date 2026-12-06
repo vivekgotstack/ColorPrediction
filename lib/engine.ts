@@ -143,10 +143,10 @@ export function readGame(cookie: string | undefined) {
     const player = lookupPlayer(id);
     if (id && player) return { state: state(id, player, settings, round, now), playerToken: undefined };
     const playerToken = token();
-    const playerId = hash(playerToken);
+    const newPlayerId = hash(playerToken);
     const newPlayer = { balance: settings.startingCredits, refill_at: 0, username: null, created_at: null };
-    sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(playerId, newPlayer.balance);
-    return { state: state(playerId, newPlayer, settings, round, now), playerToken };
+    sql("INSERT INTO players (id, balance) VALUES (?, ?)").run(newPlayerId, newPlayer.balance);
+    return { state: state(newPlayerId, newPlayer, settings, round, now), playerToken };
   });
 }
 
